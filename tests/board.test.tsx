@@ -115,7 +115,7 @@ type World = {
   /** What `getJiraIssue` gives, by key; a string fails with that text. */
   jira: Record<string, object | string>
   /** The sites `getAccessibleAtlassianResources` gives. */
-  jiraSites: object[]
+  jiraSites: object[] | string
   /** Each `$.mcp.call`: the server, the tool, and the arguments. */
   mcpCalls: string[]
 }
@@ -267,7 +267,7 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
     state.mcpCalls.push(`${e.server} ${e.tool} ${JSON.stringify(e.args)}`)
     const result = (text: string, isError = false) => ({ value: { content: [{ type: 'text' as const, text }], isError } })
     if (e.tool === 'getAccessibleAtlassianResources') {
-      return result(JSON.stringify({ data: { resources: state.jiraSites } }))
+      return typeof state.jiraSites === 'string' ? result(state.jiraSites, true) : result(JSON.stringify({ data: { resources: state.jiraSites } }))
     }
     const found = state.jira[String(e.args?.['issueIdOrKey'])]
     if (found === undefined || typeof found === 'string') {
@@ -2355,6 +2355,28 @@ describe('opsx-board with Jira issues', () => {
     await ui.press({ key: 'plan:SHOP-12' })
     await ui.press({ key: 'browser' })
     expect(state.runs.at(-1)).toBe('xdg-open https://example-two.atlassian.net/browse/SHOP-12')
+    await ui.unmount()
+  })
+
+  test('a site read before stands while a new read of the sites fails, so the rows keep their states', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, () => undefined)
+    const sites = () => state.mcpCalls.filter(call => call.includes(' getAccessibleAtlassianResources ')).length
+    // The resolved site runs out, and the next read of the sites fails once.
+    state.jiraSites = 'Request timed out'
+    await clock.advance(SITE_MS)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(sites()).toBe(2)
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    expect(issueCalls(state).at(-1)).toContain('"cloudId":"cloud-1"')
+    expect(await warning()).toBeUndefined()
+
+    // The board reads the sites again soon, not after SITE_MS.
+    state.jiraSites = JIRA_SITES
+    await clock.advance(FAILED_MS + 1000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(sites()).toBe(3)
     await ui.unmount()
   })
 

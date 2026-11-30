@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { planFiles, planItems, providerOf, readWorkItemRef } from '../hooks/providers'
 import { clickupError, taskInfo, taskMark, taskRefs } from '../hooks/providers/clickup'
-import { jiraError, jiraKeys, jiraMark, parseJiraIssue, resultJson } from '../hooks/providers/jira'
+import { jiraError, jiraKeys, jiraMark, parseJiraIssue, resultJson, stripTags } from '../hooks/providers/jira'
 import type { PlanHints, WorkItemRef } from '../types'
 import { JIRA_401, JIRA_ISSUES, JIRA_PROPOSAL_MD } from './fixtures'
 
@@ -81,6 +81,9 @@ describe('work-item providers', () => {
     }
     // A branch name may hold the key in lowercase, followed by more words.
     expect(jiraKeys('feature/shop-15-split-payments', ['SHOP'], true)).toEqual(['SHOP-15'])
+    // A version is no key; a key at the end of a sentence is one.
+    expect(jiraKeys('deps/bump-ops-1.4.2', ['OPS'], true)).toEqual([])
+    expect(jiraKeys('See OPS-12.', ['OPS'])).toEqual(['OPS-12'])
     // A project key that is not one never reaches the pattern.
     expect(jiraKeys('A.B-1', ['A.B'])).toEqual([])
 
@@ -91,6 +94,8 @@ describe('work-item providers', () => {
       { id: 'OPS-7', title: 'Rotate the payment keys', provider: 'jira', via: 'proposal', jira: {} },
       { id: 'SHOP-404', title: 'was removed', provider: 'jira', via: 'proposal', jira: {} },
     ])
+    // A link to the issue keeps its text, which may hold the title.
+    expect(planItems('## Tickets\n\n- [SHOP-12 Pay in parts](https://example.atlassian.net/browse/SHOP-12)\n', plan).items.map(item => item.title)).toEqual(['Pay in parts'])
     // The title loses the key alone, not the same letters inside a longer word.
     expect(planItems('## Tickets\n\n- SHOP-1 replaces XSHOP-15 and SHOP-1x\n', plan).items.map(item => item.title)).toEqual(['replaces XSHOP-15 and SHOP-1x'])
 
@@ -124,6 +129,20 @@ describe('work-item providers', () => {
     expect(jiraError(mcpText(JIRA_ISSUES['SHOP-404'] as string, true))).toBe('not found')
     expect(jiraError(mcpText('Rate limit reached\nretry later', true))).toBe('Rate limit reached')
     expect(jiraError(undefined, new Error("Claude requested permissions to use mcp__a__getJiraIssue, but you haven't granted it yet."))).toBe('not allowed')
+    // Jira's own "no permission to see it" is not a refusal of the permission rules.
+    expect(jiraError(undefined, new Error('Issue does not exist or you do not have permission to see it.'))).not.toBe('not allowed')
+    // Tags go until none is left; the result is text, and a `<` without a `>` stays as written.
+    expect(stripTags('<p>Pay <b>in</b> parts</p>')).toBe('Pay in parts')
+    expect(stripTags('<<b>p>x</<i>p>')).toBe('p>xp>')
+    expect(stripTags('a < b <script')).toBe('a < b <script')
+    // The number of an issue key is no HTTP status.
+    expect(jiraError(mcpText('Failed to fetch issue SHOP-401: 500 Internal error', true))).toBe('Failed to fetch issue SHOP-401: 500 Internal error')
+    expect(jiraError(mcpText('Failed to fetch issue SHOP-404: 500 Internal error', true))).toBe('Failed to fetch issue SHOP-404: 500 Internal error')
+    // Only a missing issue is "not found": a site, a cloud id, or a tool not found is a failure to warn about.
+    expect(jiraError(mcpText(JSON.stringify({ error: true, message: 'Failed to fetch issue: 404 Issue does not exist', statusCode: 404 }), true))).toBe('not found')
+    for (const message of ['Tool getJiraIssue not found', 'Failed to fetch issue SHOP-12: 404 Cloud id not found', 'Site not found']) {
+      expect(jiraError(mcpText(message, true))).toBe(message)
+    }
   })
 
   test('a jira ref of board.yaml: its projects, a site, and the branch flag', async () => {

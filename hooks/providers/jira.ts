@@ -60,23 +60,26 @@ export const jiraKeys = (text: string, projects: readonly string[], isLoose = fa
   if (valid.length === 0) {
     return []
   }
-  const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${valid.join('|')})-[1-9]\\d{0,8}(?![A-Za-z0-9_])`, isLoose ? 'gi' : 'g')
+  const pattern = new RegExp(`(?<![A-Za-z0-9])(?:${valid.join('|')})-[1-9]\\d{0,8}(?![A-Za-z0-9_]|\\.\\d)`, isLoose ? 'gi' : 'g')
 
   return [...new Set([...text.matchAll(pattern)].map(match => match[0].toUpperCase()))]
 }
 
-const BROWSE_LINK = /\[[^\]]*\]\(\s*https?:\/\/[^)\s]*\/browse\/[^)\s]*\s*\)/g
+const BROWSE_LINK = /\[([^\]]*)\]\(\s*https?:\/\/[^)\s]*\/browse\/[^)\s]*\s*\)/g
 const BROWSE_URL = /https?:\/\/\S+\/browse\/\S+/g
 
 /** The key where it stands alone, as `jiraKeys` finds it: not the same letters inside a longer word. */
-const keyPattern = (key: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9_])`, 'g')
+const keyPattern = (key: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9_]|\\.\\d)`, 'g')
 
-/** What a line says beside the one key it names: its text without the list marker, the key, its link, and bold marks. */
+/**
+ * What a line says beside the one key it names: its text without the list marker, the key, its
+ * URL, and bold marks. A link to the issue keeps its text, which may hold the title.
+ */
 const keyTitle = (line: string, keys: readonly string[]): string =>
   keys.length !== 1 || keys[0] === undefined
     ? ''
     : line
-        .replace(BROWSE_LINK, '')
+        .replace(BROWSE_LINK, '$1')
         .replace(BROWSE_URL, '')
         .replace(keyPattern(keys[0]), '')
         .replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s*(?:\[[^\]]?\]\s*)?/, '')
@@ -96,6 +99,23 @@ type Site = { at: number; server: string; cloudId?: string; host?: string; error
 let serverCache: { at: number; name?: string } | undefined
 let siteCache: Site | undefined
 const fetched = new Map<string, Fetched>()
+
+/**
+ * A text without its HTML tags. The board draws the result as text or markdown, never as HTML,
+ * so this makes Jira's HTML readable and guards nothing. It repeats the replace until nothing
+ * changes, the form that leaves no tag a second pass would take; a `<` with no `>` after it
+ * stays as written.
+ */
+export const stripTags = (html: string): string => {
+  let text = html
+  let before: string
+  do {
+    before = text
+    text = text.replace(/<[^>]*>/g, '')
+  } while (text !== before)
+
+  return text
+}
 
 /** Whether a cached read is still fresh: one with an error for FAILED_MS, else for `ms`. */
 const isFresh = (entry: { at: number; error?: string }, now: number, ms: number): boolean =>
@@ -144,7 +164,7 @@ export const jiraError = (result: McpToolResult | undefined, thrown?: unknown): 
   if (result === undefined) {
     const message = String(thrown ?? 'the call failed')
 
-    return /haven't granted|not granted|permission/i.test(message) ? 'not allowed' : (message.split(/\r?\n/)[0]?.slice(0, 100) ?? 'the call failed')
+    return /haven't granted|not granted|requested permissions? to use/i.test(message) ? 'not allowed' : (message.split(/\r?\n/)[0]?.slice(0, 100) ?? 'the call failed')
   }
   const body = result.content.find(block => block.type === 'text')
   let message = body !== undefined && 'text' in body && typeof body.text === 'string' ? body.text : ''
@@ -159,14 +179,16 @@ export const jiraError = (result: McpToolResult | undefined, thrown?: unknown): 
     // A plain text error.
   }
   const first = message.split(/\r?\n/)[0] ?? ''
-  status ??= Number(/\b(401|403|404)\b/.exec(first)?.[1] ?? NaN) || undefined
+  status ??= Number(/(?<![\w-])(401|403|404)\b/.exec(first)?.[1] ?? NaN) || undefined
   if (status === 401 || status === 403) {
     return `${CANNOT_READ} ${status}): reconnect it in /mcp`
   }
-  if (status === 404 || /does not exist|not found/i.test(first)) {
+  // Jira says so of an issue that is gone, or that the person may not see.
+  const isIssue = /\bissue\b/i.test(first) && !/\b(site|cloud|tool|resource)\b/i.test(first)
+  if (/issue does not exist/i.test(first) || (isIssue && (status === 404 || /not found/i.test(first)))) {
     return 'not found'
   }
-  const line = first.replace(/<[^>]*>/g, '').trim()
+  const line = stripTags(first).trim()
 
   return line === '' ? 'the call failed' : line.slice(0, 100)
 }
@@ -257,9 +279,12 @@ async function siteOf(io: Io, server: string, hint: string | undefined, now: num
   const host = (resource: Doc) => /^https:\/\/([^/\s]+)\/?$/.exec(text(resource['url']) ?? '')?.[1]
   const only = resources.length === 1 ? resources[0] : undefined
   const onlyHost = only === undefined ? undefined : host(only)
+  // A site read before stands while a new read of the sites fails, so the rows keep their states;
+  // the error makes the board read the sites again after FAILED_MS.
+  const before = siteCache?.server === server && siteCache.cloudId !== undefined ? siteCache : undefined
   const site: Site =
     result === undefined || result.isError
-      ? { at: now, server, error: jiraError(result, thrown) }
+      ? { ...before, at: now, server, error: jiraError(result, thrown) }
       : only === undefined
         ? {
             at: now,
@@ -322,11 +347,12 @@ const MAX_BODY = 20_000
 const bodyText = (body: string): string =>
   !/<\/?(p|div|br|ul|ol|li|h\d|table|span|a)\b[^>]*>/i.test(body)
     ? body
-    : body
-        .replace(/<br\s*\/?>|<\/(p|div|h\d|tr|table|ul|ol)>/gi, '\n')
-        .replace(/<li[^>]*>/gi, '- ')
-        .replace(/<\/li>/gi, '\n')
-        .replace(/<[^>]*>/g, '')
+    : stripTags(
+        body
+          .replace(/<br\s*\/?>|<\/(p|div|h\d|tr|table|ul|ol)>/gi, '\n')
+          .replace(/<li[^>]*>/gi, '- ')
+          .replace(/<\/li>/gi, '\n'),
+      )
         .replace(/&nbsp;/g, ' ')
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
