@@ -53,7 +53,9 @@ export type PlanningItem = {
   issue?: IssueRef & { url?: string; state?: string }
   /** The `clickup` provider: the task's page. */
   task?: { url: string }
-  /** A word on the item's state, shown after its title, such as a ClickUp status. */
+  /** The `jira` provider: the issue's page, once the board knows the site. */
+  jira?: { url?: string }
+  /** A word on the item's state, shown after its title, such as a ClickUp or a Jira status. */
   note?: string
   /** The board reads no state for the item: it shows as a link, and a click opens its page. */
   isLink?: boolean
@@ -76,7 +78,6 @@ export type GithubRef = {
   isPrClosing: boolean
 }
 
-/** A `work-item` ref of board.yaml, after its provider checked it. A provider adds its own ref type here. */
 /**
  * A `clickup` ref: the ClickUp tasks of a change, which the task links of the proposal section
  * name, and the one the branch name names. The `clickup` CLI, when it is installed, gives each
@@ -88,7 +89,23 @@ export type ClickupRef = {
   branch?: string
 }
 
-export type WorkItemRef = FileRef | GithubRef | ClickupRef
+/**
+ * A `jira` ref: the Jira issues of a change, whose keys the proposal section and the branch name
+ * hold. The Atlassian MCP server of the session, when it is connected and allowed, gives each
+ * issue's summary and status.
+ */
+export type JiraRef = {
+  provider: 'jira'
+  /** The keys of the Jira projects whose issues count, such as `SHOP`. */
+  projects: string[]
+  /** The host of the Jira site, such as `example.atlassian.net`. Else the only Jira site the connector reaches. */
+  site?: string
+  /** Whether a key in the branch name counts. */
+  isBranch: boolean
+}
+
+/** A `work-item` ref of board.yaml, after its provider checked it. A provider adds its own ref type here. */
+export type WorkItemRef = FileRef | GithubRef | ClickupRef | JiraRef
 
 export type PlanHints = {
   label: string

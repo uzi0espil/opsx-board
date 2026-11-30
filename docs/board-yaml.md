@@ -7,6 +7,7 @@
 - [Shape the flow](#shape-the-flow)
 - [GitHub issues](#github-issues)
 - [ClickUp tasks](#clickup-tasks)
+- [Jira issues](#jira-issues)
 - [The check](#the-check)
 
 ## The stages that OpenSpec gives
@@ -187,16 +188,66 @@ description), with a button that opens its page.
 Without the CLI, each task is a link (`↗`), and a click opens its page in the browser. With the
 CLI not logged in, the tasks are links too, and a warning says to run `clickup auth login`.
 
+## Jira issues
+
+A `work-item` ref with `provider: jira` takes the work items of a change from Jira issues of the
+projects it names:
+
+```yaml
+stages:
+  - { id: plan, label: Tickets, collects: work-item, section: Tickets }
+
+refs:
+  - { kind: work-item, provider: jira, projects: [SHOP, OPS] }
+```
+
+The board finds the issues in two places, and shows each issue once:
+
+1. The proposal section of the stage: each key of the projects on a list line of it, such as
+   `- SHOP-12 Pay in parts`, also inside a link such as
+   `[OPS-7](https://example.atlassian.net/browse/OPS-7)`. A prose line names no issue, and a key
+   of another project, such as `UTF-8`, does not count.
+2. The branch name: each key of the projects in it, also in lowercase, such as `SHOP-15` in
+   `feature/shop-15-split-payments`. Set `branch: false` to leave the branch out.
+
+The board reads Jira through the Atlassian MCP server of your session, such as the Atlassian
+connector of claude.ai. It finds the server by its `getJiraIssue` tool, and it calls two read
+tools only: `getAccessibleAtlassianResources` and `getJiraIssue`. It calls one only when your
+permission rules allow it, so a refresh never opens a permission dialog. Allow both in
+`permissions.allow` of your settings, such as
+`mcp__claude_ai_Atlassian_MCP__getJiraIssue` for the claude.ai connector. A warning names a tool
+that is not allowed yet.
+
+`getJiraIssue` gives the summary and the status of each issue. The row shows the status beside
+a mark of its category: `[ ]` to do, `[~]` in progress, `[x]` done, and `[-]` done without the
+work, such as Won't Do or Duplicate. The board reads an issue again after two minutes, or after
+20 seconds when the read failed, and it shows the first 12 issues of a change. A click shows the
+issue in the reader (its status, type, assignee, reporter, and description), with a button that
+opens its page.
+
+The site is the only Jira site the connector reaches. Set `site` to its host, such as
+`site: example.atlassian.net`, when the connector reaches several, or to link the issues without
+the connector. The board takes Atlassian Cloud sites only (`<name>.atlassian.net`), so a
+`board.yaml` cannot send a click on an issue to another website.
+
+Without the connector, each issue is a link (`↗`) to its page once the board knows the site,
+and a click opens it in the browser. While the connector cannot read Jira, or a tool is not
+allowed, the issues are links too, and a warning says what to do: allow the tool, reconnect the
+connector in `/mcp`, or name the site.
+
 ## The check
 
 A `board.yaml` comes with any repository, so the board checks it strictly:
 
-- It names built-in providers only. Version 1 has the `file`, `github`, and `clickup`
+- It names built-in providers only. Version 1 has the `file`, `github`, `clickup`, and `jira`
   providers. The `github` provider runs `gh issue view` and reads the pull request that the PR
-  stage reads. The `clickup` provider runs `clickup version` and `clickup task view`. The file
-  chooses which issues and tasks count, never a command. A provider that calls a tool or a
-  command of the file's choice is not built in, and the board ignores a ref that names one.
-- A `repo` must be `owner/name`.
+  stage reads. The `clickup` provider runs `clickup version` and `clickup task view`. The
+  `jira` provider calls `getAccessibleAtlassianResources` and `getJiraIssue` of the Atlassian
+  MCP server, when your permission rules allow them. The file chooses which issues and tasks
+  count, never a command or a tool. A provider that calls a tool or a command of the file's
+  choice is not built in, and the board ignores a ref that names one.
+- A `repo` must be `owner/name`, a Jira project key must be uppercase, such as `SHOP`, and a
+  `site` must be the host of an Atlassian Cloud site, such as `example.atlassian.net`.
 - Every path stays inside the repository: no absolute path, no drive, and no `..`.
 - A design opens a document file only.
 - Next fills the prompt with one slash command and a short argument. It never runs it.

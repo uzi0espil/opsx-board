@@ -22,6 +22,9 @@ The plugin runs inside the Claude Code session of the person who installs it. In
 - runs `openspec`, `git`, `gh`, `glab`, and `clickup` in the session's working directory. On
   Windows, `openspec` runs through `cmd /c`. Of the GitLab API, `glab api` makes GET requests
   only, and `clickup` runs `version` and `task view` only;
+- calls two read tools of the session's Atlassian MCP server, `getAccessibleAtlassianResources`
+  and `getJiraIssue`, for a `board.yaml` with a `jira` ref, and only when the person's
+  permission rules allow the tool. It asks the rules first, so it opens no permission dialog;
 - opens a URL, or a file of a listed type (HTML, PDF, image, Markdown, text, YAML, JSON), with
   the operating system's opener, when the person clicks it in the pane;
 - registers a tool that agents call to report their task. The tool only updates the pane;
@@ -35,11 +38,12 @@ The patterns of a `board.yaml` must compile and have 300 characters or fewer.
 A repository, a change, or a `board.yaml` that makes the plugin:
 
 - run a command, or a command with arguments, other than those above;
+- call a tool other than those above, or one the person's permission rules do not allow;
 - read or write a file outside the folders above;
 - open a file of another type;
 - hang or crash the session.
 
 ## Out of scope
 
-A vulnerability of Claude Code, OpenSpec, `gh`, `glab`, `clickup`, or `git` itself. Report it to
-that project.
+A vulnerability of Claude Code, OpenSpec, `gh`, `glab`, `clickup`, `git`, or the Atlassian MCP
+server itself. Report it to that project.

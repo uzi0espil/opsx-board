@@ -381,3 +381,76 @@ export const GITHUB_ISSUES: Record<string, object | string> = {
   'o/r#40': issue(40, 'Excel export', 'CLOSED', 'NOT_PLANNED'),
   'other/lib#7': 'GraphQL: Could not resolve to an issue or pull request with the number of 7. (repository.issue)',
 }
+
+// ── Jira issues ─────────────────────────────────────────────────────────────
+
+// A board.yaml that reads the work items of a change from Jira: the keys of two projects in the
+// proposal's Tickets section and in the branch name.
+export const JIRA_BOARD_YAML = `version: 1
+stages:
+  - { id: plan, label: Tickets, collects: work-item, section: Tickets }
+refs:
+  - { kind: work-item, provider: jira, projects: [SHOP, OPS] }
+`
+
+export const JIRA_PROPOSAL_MD = `## Why
+
+Shoppers want to pay in parts.
+
+## Tickets
+
+- SHOP-12 Pay in parts
+- [ ] [OPS-7](https://example.atlassian.net/browse/OPS-7) · Rotate the payment keys
+- No ticket here: UTF-8, SHA-256, and XSHOP-3
+- SHOP-404 was removed
+
+The SHOP-99 ticket in this prose line does not count.
+
+## Impact
+
+Checkout.
+`
+
+/** `getAccessibleAtlassianResources`, inside the `data` wrapper that the Atlassian server writes. */
+export const JIRA_SITES = [
+  { cloudId: 'cloud-1', url: 'https://example.atlassian.net', products: [{ id: 'jira', access: 'read-write' }, { id: 'confluence', access: 'read-write' }] },
+]
+
+/**
+ * `getJiraIssue` by key: the raw Jira shape, a flat shape, or the text of a failure. A failure
+ * of the server is JSON with the message and the HTTP status; on HTTP 401 the message holds a
+ * whole HTML page.
+ */
+export const JIRA_ISSUES: Record<string, object | string> = {
+  'SHOP-12': {
+    key: 'SHOP-12',
+    fields: {
+      summary: 'Pay in parts at checkout',
+      status: { name: 'In Progress', statusCategory: { key: 'indeterminate', name: 'In Progress' } },
+      resolution: null,
+      issuetype: { name: 'Story' },
+      assignee: { displayName: 'Dana Lee' },
+      reporter: { displayName: 'Sam Roe' },
+      description: '## Goal\n\nSplit a payment into three parts.',
+    },
+  },
+  'OPS-7': {
+    key: 'OPS-7',
+    fields: {
+      summary: 'Rotate the payment keys',
+      status: { name: 'Done', statusCategory: { key: 'done', name: 'Done' } },
+      resolution: { name: 'Done' },
+      issuetype: { name: 'Task' },
+      description: '<p>Rotate the keys:</p><ul><li>the <strong>live</strong> key</li><li>the test key</li></ul>',
+    },
+  },
+  'SHOP-15': { key: 'SHOP-15', summary: 'Split the payment', status: 'To Do', statusCategory: 'To Do', issueType: 'Task' },
+  'SHOP-404': JSON.stringify({ error: true, message: 'Failed to fetch issue SHOP-404: 404 Issue does not exist or you do not have permission to see it.', statusCode: 404 }),
+}
+
+/** The failure of every Jira call while the connector cannot reach Jira, in the form the server writes it. */
+export const JIRA_401 = JSON.stringify({
+  error: true,
+  message: 'Failed to fetch issue SHOP-12: 401 \n\n\n<html>\n<head>\n    <title> (null)</title>\n</head>\n<body id="jira">Encountered a "null - null" error while loading this page.</body>\n</html>\n',
+  statusCode: 401,
+})

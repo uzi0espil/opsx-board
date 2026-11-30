@@ -10,6 +10,11 @@ import {
   GITHUB_ISSUES,
   GITHUB_PROPOSAL_MD,
   GITHUB_PRS,
+  JIRA_401,
+  JIRA_BOARD_YAML,
+  JIRA_ISSUES,
+  JIRA_PROPOSAL_MD,
+  JIRA_SITES,
   OPENSPEC_YAML,
   PROPOSAL_MD,
   DEMO_BOARD_YAML,
@@ -22,9 +27,11 @@ import {
   TEAM_SCHEMA_YAML,
 } from './fixtures'
 import { MOVED_MARK, projectKey, projectLedgers } from '../hooks/ledger'
+import { FAILED_MS, SITE_MS } from '../hooks/providers/jira'
 
 const CWD = '/repo'
 const ARCHIVE_HASH = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00'
+const ATLASSIAN = 'mcp__claude_ai_Atlassian_MCP__'
 const CHANGE = `${CWD}/openspec/changes/demo-change`
 // The ledger folder of the project at CWD.
 const LEDGERS = projectLedgers('/home/me/.claude/opsx-board', CWD)
@@ -100,6 +107,17 @@ type World = {
   isClickupLoggedOut: boolean
   /** What `clickup task view <id> --json` gives, by task id; a task it lacks, it cannot read. */
   clickupTasks: Record<string, object>
+  /** The MCP tools of the session, and those the permission rules allow. */
+  mcpTools: string[]
+  allowed: string[]
+  /** Set, a rule that also judges the input of an allowed Atlassian tool, as a `tool.check` hook can. */
+  allowsInput?: (input: Record<string, unknown>) => boolean
+  /** What `getJiraIssue` gives, by key; a string fails with that text. */
+  jira: Record<string, object | string>
+  /** The sites `getAccessibleAtlassianResources` gives. */
+  jiraSites: object[] | string
+  /** Each `$.mcp.call`: the server, the tool, and the arguments. */
+  mcpCalls: string[]
 }
 
 /** A merge request as the GitLab API gives it. */
@@ -155,6 +173,11 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
     isClickupMissing: false,
     isClickupLoggedOut: false,
     clickupTasks: {},
+    mcpTools: [`${ATLASSIAN}getJiraIssue`, `${ATLASSIAN}getAccessibleAtlassianResources`, `${ATLASSIAN}createJiraIssue`],
+    allowed: [`${ATLASSIAN}getJiraIssue`, `${ATLASSIAN}getAccessibleAtlassianResources`],
+    jira: JIRA_ISSUES,
+    jiraSites: JIRA_SITES,
+    mcpCalls: [],
   }
   const listDir = (path: string) => {
     const base = `${norm(path).replace(/\/$/, '')}/`
@@ -230,6 +253,29 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
       : { deny: `ENOENT ${e.path}` },
   )
   on('fs.list', (_, e) => (isDir(e.path) ? { value: listDir(e.path) } : { deny: `ENOENT ${e.path}` }))
+  on('tool.list', () => ({ value: state.mcpTools.map(name => ({ name, description: '', mcp: true })) }))
+  // The permission rules of the person, for the Atlassian tools only.
+  on('tool.check', (_, e, next) =>
+    !e.tool.startsWith(ATLASSIAN)
+      ? next(e)
+      : state.allowed.includes(e.tool) && (state.allowsInput?.(e.input as Record<string, unknown>) ?? true)
+        ? { decision: 'allow' as const, rule: e.tool }
+        : { decision: 'ask' as const, reason: `Claude requested permissions to use ${e.tool}, but you haven't granted it yet.` },
+  )
+  // The Atlassian server: the sites it reaches, and each issue as it writes it.
+  on('mcp.call', (_, e) => {
+    state.mcpCalls.push(`${e.server} ${e.tool} ${JSON.stringify(e.args)}`)
+    const result = (text: string, isError = false) => ({ value: { content: [{ type: 'text' as const, text }], isError } })
+    if (e.tool === 'getAccessibleAtlassianResources') {
+      return typeof state.jiraSites === 'string' ? result(state.jiraSites, true) : result(JSON.stringify({ data: { resources: state.jiraSites } }))
+    }
+    const found = state.jira[String(e.args?.['issueIdOrKey'])]
+    if (found === undefined || typeof found === 'string') {
+      return result(found ?? JSON.stringify({ error: true, message: 'Failed to fetch issue: 404 Issue does not exist', statusCode: 404 }), true)
+    }
+
+    return result(JSON.stringify({ data: found }))
+  })
   on('process.run', (_, e) => {
     const command = e.argv.join(' ')
     state.runs.push(command)
@@ -2073,6 +2119,286 @@ refs:
     })
     expect((await ui.find({ type: 'Text', text: /^⚠/ }))?.text).toBe('⚠  ClickUp: clickup is not logged in: run clickup auth login')
     expect((await ui.find({ key: 'plan:9aa1bb2cc' }))?.text).toBe(' ↗  9aa1bb2cc  ClickUp Task')
+    await ui.unmount()
+  })
+})
+
+describe('opsx-board with Jira issues', () => {
+  const JC = `${CWD}/openspec/changes/pay-in-parts`
+  const BOARD_YAML = '/home/me/.claude/opsx-board/schemas/spec-driven/board.yaml'
+  const JIRA_FILES: Record<string, string> = {
+    [`${JC}/.openspec.yaml`]: 'schema: spec-driven\ncreated: 2026-11-01\n',
+    [`${JC}/proposal.md`]: JIRA_PROPOSAL_MD,
+    [`${JC}/tasks.md`]: '## 1. Build\n\n- [ ] 1.1 Build the split\n',
+    [BOARD_YAML]: JIRA_BOARD_YAML,
+  }
+  const JIRA_STATUS = { ...SPEC_DRIVEN_STATUS_JSON, changeName: 'pay-in-parts' }
+  const issueCalls = (state: World) => state.mcpCalls.filter(call => call.includes(' getJiraIssue '))
+
+  async function board($: Parameters<TestBody>[0], on: On, setup: (state: World) => void, branch = 'feature/shop-15-split-payments') {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 10, 30, 9) })
+    const state = world(on, JIRA_FILES, branch)
+    state.status = { 'pay-in-parts': JIRA_STATUS }
+    state.remote = undefined
+    setup(state)
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'fold:plan' })
+    const warning = async () => (await ui.find({ type: 'Text', text: /^⚠/ }))?.text
+
+    return { clock, state, ui, warning }
+  }
+
+  test('with the Atlassian connector: the issues of the proposal and the branch, their summaries and states', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, () => undefined)
+    expect((await ui.find({ type: 'Text', text: /Explore .* Archive/ }))?.text).toContain('✔  Tickets')
+    const rows = []
+    for (const id of ['SHOP-12', 'OPS-7', 'SHOP-404', 'SHOP-15']) {
+      rows.push((await ui.find({ key: `plan:${id}` }))?.text)
+    }
+    expect(rows).toEqual([
+      '[~] SHOP-12  Pay in parts at checkout · In Progress',
+      '[x] OPS-7  Rotate the payment keys · Done',
+      '[?] SHOP-404  was removed · not found in Jira',
+      '[ ] SHOP-15  Split the payment · To Do · branch',
+    ])
+    // A key of another project, a key inside a word, and a key in prose name no issue.
+    for (const id of ['SHOP-99', 'XSHOP-3', 'UTF-8']) {
+      expect(await ui.find({ key: `plan:${id}` })).toBeUndefined()
+    }
+    expect(await warning()).toBeUndefined()
+    // The server is the one with the Jira read tool; the only Jira site gives the cloud id.
+    expect(state.mcpCalls[0]).toBe('claude_ai_Atlassian_MCP getAccessibleAtlassianResources {}')
+    expect(issueCalls(state)).toContain(
+      'claude_ai_Atlassian_MCP getJiraIssue {"cloudId":"cloud-1","issueIdOrKey":"SHOP-12","fields":["summary","status","resolution","issuetype"]}',
+    )
+    expect(state.mcpCalls.some(call => !/ (getJiraIssue|getAccessibleAtlassianResources) /.test(call))).toBe(false)
+
+    // A refresh within two minutes asks the server nothing new.
+    const before = state.mcpCalls.length
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(state.mcpCalls.length).toBe(before)
+    await ui.unmount()
+  })
+
+  test('an issue opens in the reader as the server reads it now, with a button that opens its page', async ($, on) => {
+    const { state, ui } = await board($, on, () => undefined)
+    await ui.press({ key: 'plan:SHOP-12' })
+    expect(state.mcpCalls.at(-1)).toBe(
+      'claude_ai_Atlassian_MCP getJiraIssue {"cloudId":"cloud-1","issueIdOrKey":"SHOP-12","view":"evidence","responseContentFormat":"markdown"}',
+    )
+    expect((await ui.find({ type: 'Text', text: /^SHOP-12 · / }))?.text).toBe('SHOP-12 · Pay in parts at checkout')
+    const doc = (await ui.find({ key: 'doc' }))?.text ?? ''
+    expect(doc).toContain('**In Progress** · Story · assigned to Dana Lee · reported by Sam Roe · the proposal names it')
+    expect(doc).toContain('Split a payment into three parts.')
+    await ui.press({ key: 'browser' })
+    expect(state.runs.at(-1)).toBe('xdg-open https://example.atlassian.net/browse/SHOP-12')
+    await ui.press({ key: 'back' })
+
+    // A description that Jira gives as HTML reads as text.
+    await ui.press({ key: 'plan:OPS-7' })
+    const html = (await ui.find({ key: 'doc' }))?.text ?? ''
+    expect(html).toContain('**Done** (Done) · Task · the proposal names it')
+    expect(html).toContain('Rotate the keys:')
+    expect(html).toContain('- the live key')
+    expect(html).not.toContain('<li>')
+    await ui.unmount()
+  })
+
+  test('without the permission to read, the board calls nothing and names the tool to allow', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, world => {
+      world.allowed = []
+    })
+    expect(state.mcpCalls).toEqual([])
+    expect(await warning()).toBe(
+      '⚠  Jira: allow mcp__claude_ai_Atlassian_MCP__getAccessibleAtlassianResources in the permission rules, or name the site in board.yaml',
+    )
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[?] SHOP-12  Pay in parts')
+    // A click says what to allow, as the board knows no page to open.
+    await ui.press({ key: 'plan:SHOP-12' })
+    expect((await ui.find({ key: 'doc' }))?.text ?? '').toContain('Cannot read SHOP-12: allow mcp__claude_ai_Atlassian_MCP__getAccessibleAtlassianResources')
+    await ui.press({ key: 'back' })
+
+    // The site is known, the issue tool is not allowed yet: each issue is a link to its page.
+    state.allowed = [`${ATLASSIAN}getAccessibleAtlassianResources`]
+    await clock.advance(61_000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(issueCalls(state)).toEqual([])
+    expect(await warning()).toBe('⚠  Jira: allow mcp__claude_ai_Atlassian_MCP__getJiraIssue in the permission rules to show the issue states')
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe(' ↗  SHOP-12  Pay in parts')
+    await ui.press({ key: 'plan:SHOP-12' })
+    expect(issueCalls(state)).toEqual([])
+    expect(state.runs.at(-1)).toBe('xdg-open https://example.atlassian.net/browse/SHOP-12')
+    expect(state.toasts.at(-1)).toBe('Opened Jira issue SHOP-12')
+    await ui.unmount()
+  })
+
+  test('a read that fails after a good one keeps the state and warns; an issue that is gone has none', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, () => undefined)
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    // The connector loses its sign-in, and OPS-7 and SHOP-15 are deleted.
+    const gone = JIRA_ISSUES['SHOP-404'] as string
+    state.jira = { ...JIRA_ISSUES, 'SHOP-12': JIRA_401, 'OPS-7': gone, 'SHOP-15': gone }
+    await clock.advance(121_000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(issueCalls(state).filter(call => call.includes('"SHOP-12"'))).toHaveLength(2)
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    expect(await warning()).toBe('⚠  Jira: the Atlassian connector cannot read Jira (HTTP 401): reconnect it in /mcp')
+    expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe('[?] OPS-7  Rotate the payment keys · not found in Jira')
+    // The branch gives SHOP-15 no title of its own.
+    expect((await ui.find({ key: 'plan:SHOP-15' }))?.text).toBe('[?] SHOP-15  not found in Jira · branch')
+    await ui.unmount()
+  })
+
+  test('the permission rules judge each call with the input it sends, and the board calls nothing they refuse', async ($, on) => {
+    const { state, ui, warning } = await board($, on, world => {
+      // A rule that lets the board read the issues of SHOP only.
+      world.allowsInput = input => input['issueIdOrKey'] === undefined || String(input['issueIdOrKey']).startsWith('SHOP-')
+    })
+    expect(issueCalls(state).some(call => call.includes('"OPS-7"'))).toBe(false)
+    expect(issueCalls(state)).toContain(
+      'claude_ai_Atlassian_MCP getJiraIssue {"cloudId":"cloud-1","issueIdOrKey":"SHOP-12","fields":["summary","status","resolution","issuetype"]}',
+    )
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe(' ↗  OPS-7  Rotate the payment keys')
+    expect(await warning()).toBe('⚠  Jira: allow mcp__claude_ai_Atlassian_MCP__getJiraIssue in the permission rules to show the issue states')
+    await ui.unmount()
+  })
+
+  test('a site in board.yaml, and a connector that cannot reach Jira: links, and one short warning', async ($, on) => {
+    const { state, ui, warning } = await board($, on, world => {
+      world.files.set(BOARD_YAML, JIRA_BOARD_YAML.replace('projects: [SHOP, OPS]', 'projects: [SHOP, OPS], site: example.atlassian.net, branch: false'))
+      world.jira = { ...JIRA_ISSUES, 'SHOP-12': JIRA_401, 'OPS-7': JIRA_401, 'SHOP-404': JIRA_401 }
+    })
+    // The site of board.yaml is the cloud id: no site lookup. The branch names no issue.
+    expect(state.mcpCalls.some(call => call.includes('getAccessibleAtlassianResources'))).toBe(false)
+    expect(issueCalls(state)[0]).toContain('"cloudId":"example.atlassian.net"')
+    expect(await ui.find({ key: 'plan:SHOP-15' })).toBeUndefined()
+    // A whole HTML page of an HTTP 401 becomes one short line.
+    expect(await warning()).toBe('⚠  Jira: the Atlassian connector cannot read Jira (HTTP 401): reconnect it in /mcp')
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe(' ↗  SHOP-12  Pay in parts')
+    await ui.unmount()
+  })
+
+  test('the connector cannot read Jira, then can again: a refresh a short while later reads the issues, and the warning goes', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, world => {
+      world.jira = { 'SHOP-12': JIRA_401, 'OPS-7': JIRA_401, 'SHOP-404': JIRA_401, 'SHOP-15': JIRA_401 }
+    })
+    const sites = () => state.mcpCalls.filter(call => call.includes(' getAccessibleAtlassianResources ')).length
+    expect(await warning()).toBe('⚠  Jira: the Atlassian connector cannot read Jira (HTTP 401): reconnect it in /mcp')
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe(' ↗  SHOP-12  Pay in parts')
+    const reads = issueCalls(state).length
+    const listed = sites()
+
+    // The person reconnects the connector. A refresh right after reads no issue again, but lists
+    // the sites again: the connector may reach another one now.
+    state.jira = JIRA_ISSUES
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(issueCalls(state)).toHaveLength(reads)
+    expect(sites()).toBe(listed + 1)
+    expect(await warning()).toBe('⚠  Jira: the Atlassian connector cannot read Jira (HTTP 401): reconnect it in /mcp')
+
+    // A failed read is fresh for a short while only, not for the two minutes of a read that worked.
+    await clock.advance(FAILED_MS)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(issueCalls(state)).toHaveLength(reads + 4)
+    expect(sites()).toBe(listed + 1)
+    expect(await warning()).toBeUndefined()
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    await ui.unmount()
+  })
+
+  test('the rules allow the site tool after a refresh that said no: the next refresh calls it', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, world => {
+      world.allowed = []
+    })
+    expect(state.mcpCalls).toEqual([])
+    expect(await warning()).toBe(
+      '⚠  Jira: allow mcp__claude_ai_Atlassian_MCP__getAccessibleAtlassianResources in the permission rules, or name the site in board.yaml',
+    )
+
+    // The check of the rules calls nothing, so the board keeps no answer and asks them again.
+    state.allowed = [`${ATLASSIAN}getJiraIssue`, `${ATLASSIAN}getAccessibleAtlassianResources`]
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(state.mcpCalls[0]).toBe('claude_ai_Atlassian_MCP getAccessibleAtlassianResources {}')
+    expect(await warning()).toBeUndefined()
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    await ui.unmount()
+  })
+
+  test('a resolved site holds for a while, then the board lists the sites again and reads the issues there', async ($, on) => {
+    const { clock, state, ui } = await board($, on, () => undefined)
+    const sites = () => state.mcpCalls.filter(call => call.includes(' getAccessibleAtlassianResources ')).length
+    expect(sites()).toBe(1)
+
+    // The person reconnects the connector to another account, which reaches another site. Until
+    // the resolved site runs out, the board reads the issues on the one it knows.
+    state.jiraSites = [{ cloudId: 'cloud-2', url: 'https://example-two.atlassian.net', products: [{ id: 'jira', access: 'read' }] }]
+    await clock.advance(SITE_MS - 60_000)
+    expect(sites()).toBe(1)
+    expect(issueCalls(state).length).toBeGreaterThan(4)
+    expect(issueCalls(state).at(-1)).toContain('"cloudId":"cloud-1"')
+
+    // Then a refresh lists the sites again, and reads each issue on the new one.
+    await clock.advance(60_000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(sites()).toBe(2)
+    expect(issueCalls(state).at(-1)).toContain('"cloudId":"cloud-2"')
+    await ui.press({ key: 'plan:SHOP-12' })
+    await ui.press({ key: 'browser' })
+    expect(state.runs.at(-1)).toBe('xdg-open https://example-two.atlassian.net/browse/SHOP-12')
+    await ui.unmount()
+  })
+
+  test('a site read before stands while a new read of the sites fails, so the rows keep their states', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, () => undefined)
+    const sites = () => state.mcpCalls.filter(call => call.includes(' getAccessibleAtlassianResources ')).length
+    // The resolved site runs out, and the next read of the sites fails once.
+    state.jiraSites = 'Request timed out'
+    await clock.advance(SITE_MS)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(sites()).toBe(2)
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    expect(issueCalls(state).at(-1)).toContain('"cloudId":"cloud-1"')
+    expect(await warning()).toBeUndefined()
+
+    // The board reads the sites again soon, not after SITE_MS.
+    state.jiraSites = JIRA_SITES
+    await clock.advance(FAILED_MS + 1000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(sites()).toBe(3)
+    await ui.unmount()
+  })
+
+  test('without the Atlassian connector: links with a site in board.yaml, else a warning that says what to do', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, world => {
+      world.mcpTools = []
+      world.files.set(BOARD_YAML, JIRA_BOARD_YAML.replace('projects: [SHOP, OPS]', 'projects: [SHOP, OPS], site: example.atlassian.net'))
+    })
+    expect(state.mcpCalls).toEqual([])
+    expect(await warning()).toBeUndefined()
+    expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe(' ↗  OPS-7  Rotate the payment keys')
+    expect((await ui.find({ key: 'plan:SHOP-15' }))?.text).toBe(' ↗  SHOP-15   · branch')
+    await ui.press({ key: 'plan:OPS-7' })
+    expect(state.runs.at(-1)).toBe('xdg-open https://example.atlassian.net/browse/OPS-7')
+
+    // No site: the board cannot link the issues either.
+    state.files.set(BOARD_YAML, JIRA_BOARD_YAML)
+    await clock.advance(61_000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(await warning()).toBe('⚠  Jira: connect the Atlassian connector to show the issue states, or name the site in board.yaml to link them')
+    expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe('[?] OPS-7  Rotate the payment keys')
     await ui.unmount()
   })
 })
