@@ -14,10 +14,11 @@ import type { Collected, Opened, ProviderContext, WorkItemProvider } from './bas
 import { clickupProvider } from './clickup'
 import { fileProvider } from './file'
 import { githubProvider } from './github'
+import { jiraProvider } from './jira'
 
 // In this order: a line of the proposal belongs to the first provider that names an item in it,
 // and the pane lists each provider's items after the ones of the providers before it.
-const PROVIDERS: readonly WorkItemProvider[] = [fileProvider, githubProvider, clickupProvider]
+const PROVIDERS: readonly WorkItemProvider[] = [fileProvider, githubProvider, clickupProvider, jiraProvider]
 
 const named = (name: string): WorkItemProvider | undefined => PROVIDERS.find(provider => provider.name === name)
 

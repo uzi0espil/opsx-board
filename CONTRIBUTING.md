@@ -11,7 +11,8 @@ Issues and pull requests are welcome.
 
 ## Set up
 
-You need Claude Code, git, and the `openspec` CLI. `gh`, `glab`, and `clickup` are optional.
+You need Claude Code, git, and the `openspec` CLI. `gh`, `glab`, `clickup`, and an Atlassian
+connector are optional.
 
 Load the plugin from your clone and run the checks:
 
@@ -29,7 +30,8 @@ effect in the next session.
 The tests need no login. They use the `board.yaml` of a demo project. Other tests cover a plain
 `spec-driven` change, an archived change of a forked schema, GitHub issues with and without
 `gh`, GitLab merge requests with and without `glab`, ClickUp tasks with and without `clickup`,
-tasks from `apply.tracks`, a session that leaves a worktree, and the `reportTool` setting.
+Jira issues with and without the Atlassian connector and its permission rules, tasks from
+`apply.tracks`, a session that leaves a worktree, and the `reportTool` setting.
 
 CI runs both checks on Ubuntu and Windows for each pull request, and each week on the newest
 Claude Code.
@@ -47,8 +49,10 @@ module in `hooks/providers/` that fills in `WorkItemProvider` of `hooks/provider
 
 Add its ref type to `WorkItemRef` in `types/index.d.ts` and the provider to `PROVIDERS` in
 `hooks/providers/index.ts`. Nothing else names a provider. A provider never takes `$`: it gets
-`Io`, which reads a file and runs a command by argv (`hooks/io.ts`). The engine follows `$`
-only through calls it can resolve, and a provider is called through an object.
+`Io`, which reads a file, runs a command by argv, and calls a tool of an MCP server
+(`hooks/io.ts`). The engine follows `$` only through calls it can resolve, and a provider is
+called through an object. A provider that calls a tool asks `io.isAllowed` first, as the
+`jira` provider does, so that a refresh never calls a tool the person's rules do not allow.
 
 ## Add a kind of stage or a code host
 
