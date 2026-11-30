@@ -178,10 +178,12 @@ export async function collectIssues(
 
     return {
       id: issueId(item.ref),
-      title: info?.title ?? (result?.error === 'not found' ? 'not found on GitHub' : item.title),
+      // An issue gh cannot find keeps the title the proposal gave it.
+      title: info?.title ?? item.title,
       provider: 'github',
       via: item.via,
       mark: info === undefined ? undefined : issueMark(info),
+      note: info === undefined && result?.error === 'not found' ? 'not found on GitHub' : undefined,
       issue: { ...item.ref, url: info?.url ?? issueUrl(item.ref.repo ?? home, item.ref.number), state: info?.state },
     }
   })

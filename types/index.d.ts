@@ -227,6 +227,12 @@ export type Snapshot = {
   /** Optional: a snapshot written before this field existed survives a hot reload. */
   verdicts?: Verdict[]
   planning: PlanningItem[]
+  /**
+   * The work items the proposal section names, all of them, as the parse gives them: a refresh
+   * of git alone collects again from these, as `planning` may hold fewer, and titles a provider
+   * set. Optional: a snapshot written before this field existed survives a hot reload.
+   */
+  planningNamed?: PlanningItem[]
   planningNone?: string
   designs: DesignView[]
   commits: Commit[]
