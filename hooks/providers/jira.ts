@@ -444,8 +444,10 @@ export const jiraProvider: WorkItemProvider<JiraRef> = {
         return { ...item, title: info.summary, mark: jiraMark(info), note: info.status, jira: { url }, isLink: undefined }
       }
       if (result?.error === 'not found') {
-        // The title the proposal gave it stays.
-        return { ...item, mark: undefined, note: 'not found in Jira', jira: { url }, isLink: undefined }
+        // The title the proposal gave it stays; an issue with none, as the branch names it, says so instead.
+        const isTitled = item.title !== ''
+
+        return { ...item, title: isTitled ? item.title : 'not found in Jira', mark: undefined, note: isTitled ? 'not found in Jira' : undefined, jira: { url }, isLink: undefined }
       }
 
       return stateless([item], site.host)[0] ?? item

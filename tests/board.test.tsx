@@ -2235,8 +2235,9 @@ describe('opsx-board with Jira issues', () => {
   test('a read that fails after a good one keeps the state and warns; an issue that is gone has none', async ($, on) => {
     const { clock, state, ui, warning } = await board($, on, () => undefined)
     expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
-    // The connector loses its sign-in, and OPS-7 is deleted.
-    state.jira = { ...JIRA_ISSUES, 'SHOP-12': JIRA_401, 'SHOP-15': JIRA_401, 'OPS-7': JIRA_ISSUES['SHOP-404'] as string }
+    // The connector loses its sign-in, and OPS-7 and SHOP-15 are deleted.
+    const gone = JIRA_ISSUES['SHOP-404'] as string
+    state.jira = { ...JIRA_ISSUES, 'SHOP-12': JIRA_401, 'OPS-7': gone, 'SHOP-15': gone }
     await clock.advance(121_000)
     await $.command.run(typed('opsx-board', ''))
     await clock.advance(300)
@@ -2244,6 +2245,8 @@ describe('opsx-board with Jira issues', () => {
     expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
     expect(await warning()).toBe('⚠  Jira: the Atlassian connector cannot read Jira (HTTP 401): reconnect it in /mcp')
     expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe('[?] OPS-7  Rotate the payment keys · not found in Jira')
+    // The branch gives SHOP-15 no title of its own.
+    expect((await ui.find({ key: 'plan:SHOP-15' }))?.text).toBe('[?] SHOP-15  not found in Jira · branch')
     await ui.unmount()
   })
 
