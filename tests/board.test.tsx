@@ -1512,6 +1512,18 @@ describe('opsx-board with GitHub issues', () => {
     await ui.unmount()
   })
 
+  test('an issue that only the branch names, and gh cannot find, says so as its title', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 31, 20) })
+    const state = world(on, GH_FILES, '99-gone')
+    state.status = { 'gh-change': GH_STATUS }
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'fold:plan' })
+    expect((await ui.find({ key: 'plan:#99' }))?.text).toBe('[?] #99  not found on GitHub · branch')
+    await ui.unmount()
+  })
+
   test('without gh: no PR stage, issues without state, and verify before the archive', async ($, on) => {
     const clock = mock.clock(on, { now: Date.UTC(2026, 9, 31, 20) })
     const state = world(on, GH_FILES, '34-csv-export')
