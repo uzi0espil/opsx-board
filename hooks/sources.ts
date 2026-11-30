@@ -583,6 +583,7 @@ export async function collectSnapshot(
     groups: tasks.groups,
     verdicts,
     planning,
+    planningNamed: parsedPlanning.items,
     planningNone: parsedPlanning.none,
     designs,
     commits,

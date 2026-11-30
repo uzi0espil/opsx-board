@@ -107,13 +107,14 @@ export async function collectPlan($: EngineInterface, proposal: readonly Plannin
 }
 
 /**
- * The work items after a read of git alone. A provider that reads git collects again, from the
- * items the proposal gave it, as the branch or the pull request may name others; its earlier
- * warnings give way to the new ones. The other providers keep their items.
+ * The work items after a read of git alone. A provider that reads git collects again, from all
+ * the items the proposal gave it as the parse found them, as the branch or the pull request may
+ * name others; its earlier warnings give way to the new ones. The other providers keep their
+ * items.
  */
 export async function refreshPlan(
   $: EngineInterface,
-  previous: { planning: readonly PlanningItem[]; warnings: readonly string[] },
+  previous: { planning: readonly PlanningItem[]; planningNamed?: readonly PlanningItem[]; warnings: readonly string[] },
   plan: PlanHints | undefined,
   context: ProviderContext,
 ): Promise<{ planning: PlanningItem[]; warnings: string[] }> {
@@ -131,7 +132,10 @@ export async function refreshPlan(
       planning.push(...own)
       continue
     }
-    const proposal = own.filter(item => (item.via ?? 'proposal') === 'proposal')
+    // Not the items it showed: a provider shows the first few only, and sets their titles. A
+    // snapshot from before `planningNamed` has only those.
+    const proposal =
+      previous.planningNamed?.filter(item => providerOf(item) === provider.name) ?? own.filter(item => (item.via ?? 'proposal') === 'proposal')
     const collected = await provider.collect(io, proposal, refsOf(plan, provider), context)
     planning.push(...collected.items)
     warnings.push(...collected.warnings)

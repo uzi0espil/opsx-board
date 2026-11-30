@@ -1452,7 +1452,7 @@ describe('opsx-board with GitHub issues', () => {
     }
     expect(rows).toEqual([
       '[ ] #12  CSV export of the library',
-      '[?] other/lib#7  not found on GitHub',
+      '[?] other/lib#7  Needs the upstream fix · not found on GitHub',
       '[x] #34  Streaming writer · branch',
       '[-] #40  Excel export · closed by the PR',
     ])
@@ -1509,6 +1509,18 @@ describe('opsx-board with GitHub issues', () => {
     expect((await ui.find({ key: 'doc' }))?.text).toContain('Cannot read other/lib#7 with gh: not found.')
     await ui.press({ key: 'browser' })
     expect(state.runs.at(-1)).toBe('xdg-open https://github.com/other/lib/issues/7')
+    await ui.unmount()
+  })
+
+  test('an issue that only the branch names, and gh cannot find, says so as its title', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 31, 20) })
+    const state = world(on, GH_FILES, '99-gone')
+    state.status = { 'gh-change': GH_STATUS }
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'fold:plan' })
+    expect((await ui.find({ key: 'plan:#99' }))?.text).toBe('[?] #99  not found on GitHub · branch')
     await ui.unmount()
   })
 
@@ -2032,6 +2044,26 @@ refs:
     await ui.press({ key: 'plan:9aa1bb2cc' })
     expect(state.runs.at(-1)).toBe('xdg-open https://app.clickup.com/t/9aa1bb2cc')
     expect(state.toasts.at(-1)).toBe('Opened ClickUp task 9aa1bb2cc')
+    await ui.unmount()
+  })
+
+  test('a refresh of git alone collects again from every task the proposal names, not from the first 12', async ($, on) => {
+    const ids = Array.from({ length: 13 }, (_, index) => `9ab${String(index).padStart(6, '0')}`)
+    const { clock, state, ui } = await board($, on, world => {
+      world.isClickupMissing = true
+      world.branch = 'main'
+      world.files.set(`${CU}/proposal.md`, ['## References', '', ...ids.map(id => `- Task [${id}](https://app.clickup.com/t/${id})`), ''].join('\n'))
+    })
+    const warning = async () => (await ui.find({ type: 'Text', text: /^⚠/ }))?.text
+    expect(await warning()).toBe('⚠  ClickUp: the board shows the first 12 of 13 tasks')
+    expect(await ui.find({ key: `plan:${ids[12]}` })).toBeUndefined()
+    // Nothing in the change moves: the next refreshes read git alone, every 30 seconds.
+    const reads = () => state.runs.filter(run => run.startsWith('git log')).length
+    const before = reads()
+    await clock.advance(40_000)
+    expect(reads()).toBeGreaterThan(before)
+    expect(await warning()).toBe('⚠  ClickUp: the board shows the first 12 of 13 tasks')
+    expect((await ui.find({ key: `plan:${ids[11]}` }))?.text).toBe(` ↗  ${ids[11]}  Task`)
     await ui.unmount()
   })
 

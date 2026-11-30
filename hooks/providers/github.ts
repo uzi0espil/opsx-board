@@ -176,12 +176,17 @@ export async function collectIssues(
       errors.add(result.error)
     }
 
+    // An issue gh cannot find keeps the title the proposal gave it, and says so after it; one
+    // with no title of its own, as the branch or the pull request names it, says so instead.
+    const isNotFound = info === undefined && result?.error === 'not found'
+
     return {
       id: issueId(item.ref),
-      title: info?.title ?? (result?.error === 'not found' ? 'not found on GitHub' : item.title),
+      title: info?.title ?? (isNotFound && item.title === '' ? 'not found on GitHub' : item.title),
       provider: 'github',
       via: item.via,
       mark: info === undefined ? undefined : issueMark(info),
+      note: isNotFound && item.title !== '' ? 'not found on GitHub' : undefined,
       issue: { ...item.ref, url: info?.url ?? issueUrl(item.ref.repo ?? home, item.ref.number), state: info?.state },
     }
   })
