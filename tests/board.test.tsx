@@ -109,6 +109,8 @@ type World = {
   /** The MCP tools of the session, and those the permission rules allow. */
   mcpTools: string[]
   allowed: string[]
+  /** Set, a rule that also judges the input of an allowed Atlassian tool, as a `tool.check` hook can. */
+  allowsInput?: (input: Record<string, unknown>) => boolean
   /** What `getJiraIssue` gives, by key; a string fails with that text. */
   jira: Record<string, object | string>
   /** Each `$.mcp.call`: the server, the tool, and the arguments. */
@@ -252,7 +254,7 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
   on('tool.check', (_, e, next) =>
     !e.tool.startsWith(ATLASSIAN)
       ? next(e)
-      : state.allowed.includes(e.tool)
+      : state.allowed.includes(e.tool) && (state.allowsInput?.(e.input as Record<string, unknown>) ?? true)
         ? { decision: 'allow' as const, rule: e.tool }
         : { decision: 'ask' as const, reason: `Claude requested permissions to use ${e.tool}, but you haven't granted it yet.` },
   )
@@ -2154,7 +2156,7 @@ describe('opsx-board with Jira issues', () => {
     expect(rows).toEqual([
       '[~] SHOP-12  Pay in parts at checkout · In Progress',
       '[x] OPS-7  Rotate the payment keys · Done',
-      '[?] SHOP-404  not found in Jira',
+      '[?] SHOP-404  was removed · not found in Jira',
       '[ ] SHOP-15  Split the payment · To Do · branch',
     ])
     // A key of another project, a key inside a word, and a key in prose name no issue.
@@ -2227,6 +2229,36 @@ describe('opsx-board with Jira issues', () => {
     expect(issueCalls(state)).toEqual([])
     expect(state.runs.at(-1)).toBe('xdg-open https://example.atlassian.net/browse/SHOP-12')
     expect(state.toasts.at(-1)).toBe('Opened Jira issue SHOP-12')
+    await ui.unmount()
+  })
+
+  test('a read that fails after a good one keeps the state and warns; an issue that is gone has none', async ($, on) => {
+    const { clock, state, ui, warning } = await board($, on, () => undefined)
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    // The connector loses its sign-in, and OPS-7 is deleted.
+    state.jira = { ...JIRA_ISSUES, 'SHOP-12': JIRA_401, 'SHOP-15': JIRA_401, 'OPS-7': JIRA_ISSUES['SHOP-404'] as string }
+    await clock.advance(121_000)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    expect(issueCalls(state).filter(call => call.includes('"SHOP-12"'))).toHaveLength(2)
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    expect(await warning()).toBe('⚠  Jira: the Atlassian connector cannot read Jira (HTTP 401): reconnect it in /mcp')
+    expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe('[?] OPS-7  Rotate the payment keys · not found in Jira')
+    await ui.unmount()
+  })
+
+  test('the permission rules judge each call with the input it sends, and the board calls nothing they refuse', async ($, on) => {
+    const { state, ui, warning } = await board($, on, world => {
+      // A rule that lets the board read the issues of SHOP only.
+      world.allowsInput = input => input['issueIdOrKey'] === undefined || String(input['issueIdOrKey']).startsWith('SHOP-')
+    })
+    expect(issueCalls(state).some(call => call.includes('"OPS-7"'))).toBe(false)
+    expect(issueCalls(state)).toContain(
+      'claude_ai_Atlassian_MCP getJiraIssue {"cloudId":"cloud-1","issueIdOrKey":"SHOP-12","fields":["summary","status","resolution","issuetype"]}',
+    )
+    expect((await ui.find({ key: 'plan:SHOP-12' }))?.text).toBe('[~] SHOP-12  Pay in parts at checkout · In Progress')
+    expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe(' ↗  OPS-7  Rotate the payment keys')
+    expect(await warning()).toBe('⚠  Jira: allow mcp__claude_ai_Atlassian_MCP__getJiraIssue in the permission rules to show the issue states')
     await ui.unmount()
   })
 

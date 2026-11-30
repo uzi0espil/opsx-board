@@ -91,6 +91,8 @@ describe('work-item providers', () => {
       { id: 'OPS-7', title: 'Rotate the payment keys', provider: 'jira', via: 'proposal', jira: {} },
       { id: 'SHOP-404', title: 'was removed', provider: 'jira', via: 'proposal', jira: {} },
     ])
+    // The title loses the key alone, not the same letters inside a longer word.
+    expect(planItems('## Tickets\n\n- SHOP-1 replaces XSHOP-15 and SHOP-1x\n', plan).items.map(item => item.title)).toEqual(['replaces XSHOP-15 and SHOP-1x'])
 
     // The raw Jira shape and a flat one.
     expect(parseJiraIssue(JIRA_ISSUES['SHOP-12'])).toEqual({
@@ -134,13 +136,16 @@ describe('work-item providers', () => {
     })
     expect(readWorkItemRef({ provider: 'jira', projects: 'SHOP' }, [], check, 'refs[1]')).toEqual({ provider: 'jira', projects: ['SHOP'], site: undefined, isBranch: true })
     expect(readWorkItemRef({ provider: 'jira', projects: ['SHOP'] }, [{ provider: 'jira', projects: ['OPS'], isBranch: true }], check, 'refs[2]')).toBeUndefined()
-    // A site that is not a host name, or no project, never reaches the server.
+    // A site that is not the host of an Atlassian Cloud site, or no project, never reaches the server.
     expect(readWorkItemRef({ provider: 'jira', projects: ['SHOP'], site: 'https://evil.example/x' }, [], check, 'refs[3]')).toBeUndefined()
     expect(readWorkItemRef({ provider: 'jira' }, [], check, 'refs[4]')).toBeUndefined()
+    for (const site of ['login-atlassian.example', 'example.atlassian.net.evil.example', 'a.b.atlassian.net', 'atlassian.net']) {
+      expect(readWorkItemRef({ provider: 'jira', projects: ['SHOP'], site }, [], { warnings: [] }, 'refs[5]')).toBeUndefined()
+    }
     expect(check.warnings).toEqual([
       'refs[0]: "ops" is not a Jira project key',
       'refs[2]: only the first jira reference counts',
-      'refs[3]: site "https://evil.example/x" is not a host name, such as example.atlassian.net',
+      'refs[3]: site "https://evil.example/x" is not the host of an Atlassian Cloud site, such as example.atlassian.net',
       'refs[4]: a jira reference needs projects, such as [SHOP]',
     ])
   })

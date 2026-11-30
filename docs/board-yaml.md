@@ -226,7 +226,8 @@ assignee, reporter, and description), with a button that opens its page.
 
 The site is the only Jira site the connector reaches. Set `site` to its host, such as
 `site: example.atlassian.net`, when the connector reaches several, or to link the issues without
-the connector.
+the connector. The board takes Atlassian Cloud sites only (`<name>.atlassian.net`), so a
+`board.yaml` cannot send a click on an issue to another website.
 
 Without the connector, each issue is a link (`↗`) to its page once the board knows the site,
 and a click opens it in the browser. While the connector cannot read Jira, or a tool is not
@@ -245,7 +246,7 @@ A `board.yaml` comes with any repository, so the board checks it strictly:
   count, never a command or a tool. A provider that calls a tool or a command of the file's
   choice is not built in, and the board ignores a ref that names one.
 - A `repo` must be `owner/name`, a Jira project key must be uppercase, such as `SHOP`, and a
-  `site` must be a host name, such as `example.atlassian.net`.
+  `site` must be the host of an Atlassian Cloud site, such as `example.atlassian.net`.
 - Every path stays inside the repository: no absolute path, no drive, and no `..`.
 - A design opens a document file only.
 - Next fills the prompt with one slash command and a short argument. It never runs it.

@@ -29,9 +29,11 @@ const FIELDS = ['summary', 'status', 'resolution', 'issuetype']
 /** A Jira project key: an uppercase letter, then 1 to 9 uppercase letters, digits, or `_`. */
 export const isProjectKey = (key: string): boolean => /^[A-Z][A-Z0-9_]{1,9}$/.test(key)
 
-/** A host name, such as `example.atlassian.net`: no scheme, no path, and no port. */
-export const isSiteName = (site: string): boolean =>
-  site.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(site)
+/**
+ * The host of an Atlassian Cloud site, such as `example.atlassian.net`: no scheme, no path, and
+ * no port. The link of each issue opens on it, so a board.yaml cannot send a click elsewhere.
+ */
+export const isSiteName = (site: string): boolean => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/i.test(site)
 
 /** An issue key, such as `SHOP-12`. */
 const isIssueKey = (key: string): boolean => /^[A-Z][A-Z0-9_]{1,9}-[1-9]\d{0,8}$/.test(key)
@@ -56,15 +58,17 @@ export const jiraKeys = (text: string, projects: readonly string[], isLoose = fa
 const BROWSE_LINK = /\[[^\]]*\]\(\s*https?:\/\/[^)\s]*\/browse\/[^)\s]*\s*\)/g
 const BROWSE_URL = /https?:\/\/\S+\/browse\/\S+/g
 
+/** The key where it stands alone, as `jiraKeys` finds it: not the same letters inside a longer word. */
+const keyPattern = (key: string): RegExp => new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9_])`, 'g')
+
 /** What a line says beside the one key it names: its text without the list marker, the key, its link, and bold marks. */
 const keyTitle = (line: string, keys: readonly string[]): string =>
-  keys.length !== 1
+  keys.length !== 1 || keys[0] === undefined
     ? ''
     : line
         .replace(BROWSE_LINK, '')
         .replace(BROWSE_URL, '')
-        .split(keys[0] ?? '')
-        .join('')
+        .replace(keyPattern(keys[0]), '')
         .replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s*(?:\[[^\]]?\]\s*)?/, '')
         .replace(/\*\*|__/g, '')
         .replace(/^[\s·—–:-]+|[\s·—–:-]+$/g, '')
@@ -244,26 +248,33 @@ async function siteOf(io: Io, server: string, hint: string | undefined, now: num
   return site
 }
 
-/** An issue's summary and state; a fresh one comes from the cache. A failed read keeps the state it had. */
+/**
+ * An issue's summary and state; a fresh one comes from the cache. The board asks the permission
+ * rules about each call, with the input it sends, and calls nothing they do not allow. A failed
+ * read keeps the state the issue had, with its error, so the row stays and a warning says why;
+ * an issue the server cannot find has no state.
+ */
 async function fetchIssue(io: Io, server: string, cloudId: string, key: string, now: number): Promise<Fetched> {
   const cacheKey = `${server}|${cloudId}|${key}`
   const known = fetched.get(cacheKey)
   if (known !== undefined && now - known.at < ISSUE_MS) {
     return known
   }
+  const input = { cloudId, issueIdOrKey: key, fields: FIELDS }
+  if (!(await isAllowed(io, server, GET_ISSUE, input))) {
+    // Not kept: the rules may allow it at the next refresh.
+    return { at: now, error: `allow mcp__${server}__${GET_ISSUE} in the permission rules to show the issue states` }
+  }
   let result: McpToolResult | undefined
   let thrown: unknown
   try {
-    result = await io.callMcp(server, GET_ISSUE, { cloudId, issueIdOrKey: key, fields: FIELDS })
+    result = await io.callMcp(server, GET_ISSUE, input)
   } catch (error) {
     thrown = error
   }
   const info = result !== undefined && !result.isError ? parseJiraIssue(resultJson(result)) : undefined
-  let entry: Fetched =
-    info !== undefined ? { at: now, info } : { at: now, error: result !== undefined && !result.isError ? 'the server gave no issue' : jiraError(result, thrown) }
-  if (entry.info === undefined && known?.info !== undefined) {
-    entry = { at: now, info: known.info }
-  }
+  const error = info !== undefined ? undefined : result !== undefined && !result.isError ? 'the server gave no issue' : jiraError(result, thrown)
+  const entry: Fetched = { at: now, info: info ?? (error === 'not found' ? undefined : known?.info), error }
   fetched.set(cacheKey, entry)
 
   return entry
@@ -367,7 +378,7 @@ export const jiraProvider: WorkItemProvider<JiraRef> = {
     }
     const site = asString(doc['site'])
     if (site !== undefined && !isSiteName(site)) {
-      check.warnings.push(`${where}: site "${site}" is not a host name, such as example.atlassian.net`)
+      check.warnings.push(`${where}: site "${site}" is not the host of an Atlassian Cloud site, such as example.atlassian.net`)
 
       return undefined
     }
@@ -420,26 +431,21 @@ export const jiraProvider: WorkItemProvider<JiraRef> = {
       return { items: stateless(shown, site.host), warnings: [...warnings, `${JIRA_WARNING}${site.error ?? 'no site'}`] }
     }
     const cloudId = site.cloudId
-    if (!(await isAllowed(io, server, GET_ISSUE, { cloudId, issueIdOrKey: shown[0]?.id ?? '' }))) {
-      return {
-        items: stateless(shown, site.host),
-        warnings: [...warnings, `${JIRA_WARNING}allow mcp__${server}__${GET_ISSUE} in the permission rules to show the issue states`],
-      }
-    }
     const results = await Promise.all(shown.map(item => fetchIssue(io, server, cloudId, item.id, context.now)))
     const errors = new Set<string>()
     const read = shown.map((item, index): PlanningItem => {
       const result = results[index]
       const info = result?.info
       const url = site.host === undefined ? undefined : browseUrl(site.host, item.id)
+      if (result?.error !== undefined && result.error !== 'not found') {
+        errors.add(result.error)
+      }
       if (info !== undefined) {
         return { ...item, title: info.summary, mark: jiraMark(info), note: info.status, jira: { url }, isLink: undefined }
       }
       if (result?.error === 'not found') {
-        return { ...item, title: 'not found in Jira', mark: undefined, note: undefined, jira: { url }, isLink: undefined }
-      }
-      if (result?.error !== undefined) {
-        errors.add(result.error)
+        // The title the proposal gave it stays.
+        return { ...item, mark: undefined, note: 'not found in Jira', jira: { url }, isLink: undefined }
       }
 
       return stateless([item], site.host)[0] ?? item
