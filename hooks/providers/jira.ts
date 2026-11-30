@@ -14,7 +14,15 @@ import type { Collected, Io, Opened, ProviderContext, WorkItemProvider } from '.
 
 /** How long the state of an issue stays fresh before the server reads it again. */
 export const ISSUE_MS = 120_000
-/** How long the board keeps the server it found, and a site it could not resolve. */
+/**
+ * How long a failed read stays fresh: an issue, or a site the board could not resolve. Shorter
+ * than the git refresh (30 s), so a refresh soon after the person fixes the cause reads again,
+ * and a burst of refreshes does not call the server each time.
+ */
+export const FAILED_MS = 20_000
+/** How long the board keeps the site it resolved: the connector may reach another site later. */
+export const SITE_MS = 600_000
+/** How long the board keeps the server it found. */
 const SERVER_MS = 60_000
 /** The most issues one change shows: each one costs a call. */
 export const MAX_ISSUES = 12
@@ -22,6 +30,8 @@ export const MAX_ISSUES = 12
 export const JIRA_WARNING = 'Jira: '
 export const GET_ISSUE = 'getJiraIssue'
 export const RESOURCES = 'getAccessibleAtlassianResources'
+/** How an error of the connector's sign-in starts (HTTP 401 or 403): the site it read may be another one now. */
+const CANNOT_READ = 'the Atlassian connector cannot read Jira (HTTP'
 const FIELDS = ['summary', 'status', 'resolution', 'issuetype']
 
 // ── the keys a line names ───────────────────────────────────────────────────
@@ -87,6 +97,10 @@ let serverCache: { at: number; name?: string } | undefined
 let siteCache: Site | undefined
 const fetched = new Map<string, Fetched>()
 
+/** Whether a cached read is still fresh: one with an error for FAILED_MS, else for `ms`. */
+const isFresh = (entry: { at: number; error?: string }, now: number, ms: number): boolean =>
+  now - entry.at < (entry.error === undefined ? ms : FAILED_MS)
+
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
 const nameOf = (value: unknown): string | undefined =>
   text(value) ?? (isDoc(value) ? (text(value['displayName']) ?? text(value['name'])) : undefined)
@@ -147,7 +161,7 @@ export const jiraError = (result: McpToolResult | undefined, thrown?: unknown): 
   const first = message.split(/\r?\n/)[0] ?? ''
   status ??= Number(/\b(401|403|404)\b/.exec(first)?.[1] ?? NaN) || undefined
   if (status === 401 || status === 403) {
-    return `the Atlassian connector cannot read Jira (HTTP ${status}): reconnect it in /mcp`
+    return `${CANNOT_READ} ${status}): reconnect it in /mcp`
   }
   if (status === 404 || /does not exist|not found/i.test(first)) {
     return 'not found'
@@ -155,6 +169,16 @@ export const jiraError = (result: McpToolResult | undefined, thrown?: unknown): 
   const line = first.replace(/<[^>]*>/g, '').trim()
 
   return line === '' ? 'the call failed' : line.slice(0, 100)
+}
+
+/**
+ * After a read of an issue that the connector may not make (HTTP 401 or 403), the board forgets
+ * the site it resolved: the connector may reach another site now, so the next read lists them again.
+ */
+const forgetSiteOn = (cloudId: string, result: McpToolResult | undefined, thrown: unknown): void => {
+  if ((result === undefined || result.isError) && siteCache?.cloudId === cloudId && jiraError(result, thrown).startsWith(CANNOT_READ)) {
+    siteCache = undefined
+  }
 }
 
 const CATEGORY: Record<string, string> = { 'to do': 'new', new: 'new', 'in progress': 'indeterminate', indeterminate: 'indeterminate', done: 'done' }
@@ -203,61 +227,61 @@ export const jiraMark = (info: JiraInfo): string => {
 
 /**
  * The site of the issues: the one board.yaml names, else the only Jira site the connector
- * reaches. A site the board cannot resolve stays unresolved for a while.
+ * reaches. The board keeps a resolved site for SITE_MS, and a site it could not resolve for
+ * FAILED_MS. A tool the rules do not allow yet is asked about again at each refresh.
  */
 async function siteOf(io: Io, server: string, hint: string | undefined, now: number): Promise<Site> {
   if (hint !== undefined) {
     return { at: now, server, cloudId: hint, host: hint }
   }
-  if (siteCache?.server === server && (siteCache.error === undefined || now - siteCache.at < SERVER_MS)) {
+  if (siteCache?.server === server && isFresh(siteCache, now, SITE_MS)) {
     return siteCache
   }
-  let site: Site
   if (!(await isAllowed(io, server, RESOURCES, {}))) {
-    site = { at: now, server, error: `allow mcp__${server}__${RESOURCES} in the permission rules, or name the site in board.yaml` }
-  } else {
-    let result: McpToolResult | undefined
-    let thrown: unknown
-    try {
-      result = await io.callMcp(server, RESOURCES, {})
-    } catch (error) {
-      thrown = error
-    }
-    const json = result !== undefined && !result.isError ? resultJson(result) : undefined
-    const resources = (isDoc(json) && Array.isArray(json['resources']) ? json['resources'] : Array.isArray(json) ? json : []).filter(
-      (resource): resource is Doc =>
-        isDoc(resource) &&
-        (!Array.isArray(resource['products']) || resource['products'].some(product => isDoc(product) && product['id'] === 'jira')),
-    )
-    const host = (resource: Doc) => /^https:\/\/([^/\s]+)\/?$/.exec(text(resource['url']) ?? '')?.[1]
-    const only = resources.length === 1 ? resources[0] : undefined
-    const onlyHost = only === undefined ? undefined : host(only)
-    site =
-      result === undefined || result.isError
-        ? { at: now, server, error: jiraError(result, thrown) }
-        : only === undefined
-          ? {
-              at: now,
-              server,
-              error: resources.length === 0 ? 'the connector reaches no Jira site' : 'the connector reaches several Jira sites: name one with site in board.yaml',
-            }
-          : { at: now, server, cloudId: text(only['cloudId']) ?? text(only['id']) ?? onlyHost, host: onlyHost !== undefined && isSiteName(onlyHost) ? onlyHost : undefined }
+    // The check calls nothing, so the board keeps no answer: it calls the tool once the rules allow it.
+    return { at: now, server, error: `allow mcp__${server}__${RESOURCES} in the permission rules, or name the site in board.yaml` }
   }
+  let result: McpToolResult | undefined
+  let thrown: unknown
+  try {
+    result = await io.callMcp(server, RESOURCES, {})
+  } catch (error) {
+    thrown = error
+  }
+  const json = result !== undefined && !result.isError ? resultJson(result) : undefined
+  const resources = (isDoc(json) && Array.isArray(json['resources']) ? json['resources'] : Array.isArray(json) ? json : []).filter(
+    (resource): resource is Doc =>
+      isDoc(resource) &&
+      (!Array.isArray(resource['products']) || resource['products'].some(product => isDoc(product) && product['id'] === 'jira')),
+  )
+  const host = (resource: Doc) => /^https:\/\/([^/\s]+)\/?$/.exec(text(resource['url']) ?? '')?.[1]
+  const only = resources.length === 1 ? resources[0] : undefined
+  const onlyHost = only === undefined ? undefined : host(only)
+  const site: Site =
+    result === undefined || result.isError
+      ? { at: now, server, error: jiraError(result, thrown) }
+      : only === undefined
+        ? {
+            at: now,
+            server,
+            error: resources.length === 0 ? 'the connector reaches no Jira site' : 'the connector reaches several Jira sites: name one with site in board.yaml',
+          }
+        : { at: now, server, cloudId: text(only['cloudId']) ?? text(only['id']) ?? onlyHost, host: onlyHost !== undefined && isSiteName(onlyHost) ? onlyHost : undefined }
   siteCache = site
 
   return site
 }
 
 /**
- * An issue's summary and state; a fresh one comes from the cache. The board asks the permission
- * rules about each call, with the input it sends, and calls nothing they do not allow. A failed
- * read keeps the state the issue had, with its error, so the row stays and a warning says why;
- * an issue the server cannot find has no state.
+ * An issue's summary and state; a fresh one comes from the cache, and a failed read is fresh for
+ * FAILED_MS only. The board asks the permission rules about each call, with the input it sends,
+ * and calls nothing they do not allow. A failed read keeps the state the issue had, with its
+ * error, so the row stays and a warning says why; an issue the server cannot find has no state.
  */
 async function fetchIssue(io: Io, server: string, cloudId: string, key: string, now: number): Promise<Fetched> {
   const cacheKey = `${server}|${cloudId}|${key}`
   const known = fetched.get(cacheKey)
-  if (known !== undefined && now - known.at < ISSUE_MS) {
+  if (known !== undefined && isFresh(known, now, ISSUE_MS)) {
     return known
   }
   const input = { cloudId, issueIdOrKey: key, fields: FIELDS }
@@ -272,6 +296,7 @@ async function fetchIssue(io: Io, server: string, cloudId: string, key: string, 
   } catch (error) {
     thrown = error
   }
+  forgetSiteOn(cloudId, result, thrown)
   const info = result !== undefined && !result.isError ? parseJiraIssue(resultJson(result)) : undefined
   const error = info !== undefined ? undefined : result !== undefined && !result.isError ? 'the server gave no issue' : jiraError(result, thrown)
   const entry: Fetched = { at: now, info: info ?? (error === 'not found' ? undefined : known?.info), error }
@@ -485,6 +510,7 @@ export const jiraProvider: WorkItemProvider<JiraRef> = {
     } catch (error) {
       thrown = error
     }
+    forgetSiteOn(resolved.cloudId, result, thrown)
     if (result === undefined || result.isError) {
       return linkOr(`Cannot read ${key}: ${jiraError(result, thrown)}.`, url)
     }

@@ -220,9 +220,10 @@ that is not allowed yet.
 
 `getJiraIssue` gives the summary and the status of each issue. The row shows the status beside
 a mark of its category: `[ ]` to do, `[~]` in progress, `[x]` done, and `[-]` done without the
-work, such as Won't Do or Duplicate. The board reads an issue again after two minutes, and it
-shows the first 12 issues of a change. A click shows the issue in the reader (its status, type,
-assignee, reporter, and description), with a button that opens its page.
+work, such as Won't Do or Duplicate. The board reads an issue again after two minutes, or after
+20 seconds when the read failed, and it shows the first 12 issues of a change. A click shows the
+issue in the reader (its status, type, assignee, reporter, and description), with a button that
+opens its page.
 
 The site is the only Jira site the connector reaches. Set `site` to its host, such as
 `site: example.atlassian.net`, when the connector reaches several, or to link the issues without
