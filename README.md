@@ -81,8 +81,8 @@ In an earlier version, add the marketplace first:
 ## Use
 
 Run any `/opsx:` command, or the design command of your `board.yaml`. The pane opens by itself
-when the terminal is wide enough. When the pane is closed, a status line under the prompt shows
-the stage.
+when the terminal is wide enough. A status line under the prompt shows the stage and the next
+command, also while the pane is closed.
 
 | Command | What it does |
 | --- | --- |
@@ -96,7 +96,8 @@ that take a change, the typeahead completes the change names.
 
 Every row acts on a click: a section folds, an artifact opens in the pane, an agent opens its
 session (`← Main session` brings you back), the PR or MR opens in the browser, and Next fills
-the prompt. See [Clicks](docs/board.md#clicks).
+the prompt. Once the pane holds the keyboard (`ctrl+x tab`), the key `n` presses Next. See
+[Clicks](docs/board.md#clicks).
 
 During `/opsx:apply`, the board asks the agents to report the task they work on, so the pane
 marks the exact task in progress. Turn this off with **Progress report tool** in `/config`.

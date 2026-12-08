@@ -115,7 +115,7 @@ Every row acts on a click:
 | `← Main session` | Shows the main session again. It appears under the stage chip, and in the reader, only while an agent's session is in view. The hotkey `m` presses it while the pane holds the keyboard |
 | Review (Verify), verify | Shows the last report of the review agent, else of `/opsx:verify`, in the reader |
 | PR, or MR on GitLab | Opens the pull request, or the merge request, in the browser (an archived change finds the one that merged it) |
-| Next | Fills the prompt with the next command. It never runs the command. The pane hides it while a stage is in progress, see [Next](#next) |
+| Next | Fills the prompt with the next command. It never runs the command. The pane hides it while a stage is in progress, see [Next](#next). The hotkey `n` presses it while the pane holds the keyboard, also when Next is scrolled out of view, and hands the keyboard back to the prompt, so Enter sends the command. In the picker's search field, `n` types |
 
 ## The reader
 
@@ -160,6 +160,10 @@ works. When none works, Next goes on to the next stage, and it does not offer `/
 again. After an interrupt or an error, Next offers `/opsx:apply` until the next main turn.
 
 ## Next
+
+The status line under the prompt names the next step too, without the change that the line
+begins with: `opsx csv-export · Propose in review · next /opsx:apply`. It shows also while the
+pane is closed, and while Next is scrolled out of view in the pane.
 
 Next offers nothing while a stage is in progress, and nothing for an archived change. Only the
 archive finishes a change: a merged pull request does not, and the header shows `archived` also

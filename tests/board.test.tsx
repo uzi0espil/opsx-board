@@ -804,6 +804,12 @@ describe('opsx-board', () => {
     on('tool.call', { tool: 'Bash' }, () => ({ result: 'Error: 2 requirements fail', isError: true }))
     on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'agent-1' }))
     on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    const filled: string[] = []
+    on('prompt.fill', (_, e) => {
+      filled.push(e.text)
+
+      return { isFilled: true, text: e.text, cursor: e.text.length }
+    })
     await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -828,7 +834,12 @@ describe('opsx-board', () => {
     expect(await ui.find({ key: 'artifact:arch-review' })).toBeDefined()
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:apply demo-change')
     expect(await why()).toContain('Apply when their review is over')
-    expect(state.statuses.at(-1)).toBe('opsx demo-change · Propose in review')
+    // The status line names the next step too, without the change it begins with.
+    expect(state.statuses.at(-1)).toBe('opsx demo-change · Propose in review · next /opsx:apply')
+    // Next, or its hotkey `n` while the pane holds the keys, fills the prompt.
+    expect((await ui.find({ key: 'next' }))?.props).toMatchObject({ hotkey: 'n' })
+    await ui.press({ key: 'next' })
+    expect(filled).toEqual(['/opsx:apply demo-change'])
 
     // A revision of the artifacts is the next step after the design, but Propose is still open.
     await $.command.run(typed('opsx:update', 'demo-change'))
@@ -892,7 +903,7 @@ describe('opsx-board', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     // Task 1.2 stays [~] for the owner, and the pull request exists: the run is over.
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:archive demo-change')
-    expect((await ui.find({ type: 'Text', text: /^fills the prompt/ }))?.text).toBe('fills the prompt · the pull request is open; 8 of 9 tasks done')
+    expect((await ui.find({ type: 'Text', text: /^fills the prompt/ }))?.text).toBe('fills the prompt · key n · the pull request is open; 8 of 9 tasks done')
     await ui.unmount()
   })
 
@@ -1238,7 +1249,7 @@ describe('opsx-board', () => {
     expect((await ui.find({ type: 'Text', text: /how the csv export should work/ }))?.text).toContain('▶  how the csv export should work')
     expect((await ui.find({ type: 'Text', text: /tok$/ }))?.text).toBe('44k tok')
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:propose')
-    expect(state.statuses.at(-1)).toBe('opsx explore how the csv export should work')
+    expect(state.statuses.at(-1)).toBe('opsx explore how the csv export should work · next /opsx:propose')
     await ui.unmount()
 
     // The exploration becomes a change: its explore tokens move into the ledger of the change.
@@ -1737,7 +1748,7 @@ describe('opsx-board and the host of the pull request', () => {
     // No merge request yet, and the tasks are done: the merge request holds nothing back.
     expect((await ui.find(RAIL))?.text).toBe('–  Explore › ✔  Propose › ✔  Apply ›  ○  Verify  › ○  MR › ○  Archive')
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:verify host-change')
-    expect(await why(ui)).toBe('fills the prompt · the tasks are done. Verify the change before the archive')
+    expect(await why(ui)).toBe('fills the prompt · key n · the tasks are done. Verify the change before the archive')
     await ui.press({ key: 'pr' })
     expect(state.toasts.at(-1)).toBe('No merge request for this branch yet')
 
@@ -1750,7 +1761,7 @@ describe('opsx-board and the host of the pull request', () => {
     expect((await ui.find(RAIL))?.text).toContain('▶  MR')
     expect((await ui.find({ key: 'pr' }))?.text).toContain('MR      !12 open · open in the browser ↗')
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:archive host-change')
-    expect(await why(ui)).toBe('fills the prompt · the merge request is open')
+    expect(await why(ui)).toBe('fills the prompt · key n · the merge request is open')
     expect((await ui.find({ type: 'Text', text: /^click a row/ }))?.text).toContain('design, MR → browser')
     await ui.press({ key: 'pr' })
     expect(state.runs.at(-1)).toBe('xdg-open https://gitlab.example.com/o/r/-/merge_requests/12')
@@ -1766,7 +1777,7 @@ describe('opsx-board and the host of the pull request', () => {
     await clock.advance(300)
     expect((await ui.find(RAIL))?.text).toContain('▶  PR')
     expect((await ui.find({ key: 'pr' }))?.text).toContain('PR      #227 open · open in the browser ↗')
-    expect(await why(ui)).toBe('fills the prompt · the pull request is open')
+    expect(await why(ui)).toBe('fills the prompt · key n · the pull request is open')
     expect((await ui.find({ type: 'Text', text: /^click a row/ }))?.text).toContain('design, PR → browser')
     await ui.unmount()
   })
@@ -1846,7 +1857,7 @@ describe('opsx-board and the host of the pull request', () => {
     expect((await ui.find(RAIL))?.text).toContain('✔  MR')
     // Merged is not finished: the change still waits for its archive.
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:archive host-change')
-    expect(await why(ui)).toBe('fills the prompt · the merge request is merged')
+    expect(await why(ui)).toBe('fills the prompt · key n · the merge request is merged')
     // The commit is asked about once, not at each read of git.
     await clock.advance(65_000)
     expect(state.runs.filter(run => run === `glab api projects/:id/repository/commits/${squash}/merge_requests`)).toHaveLength(1)
@@ -1958,7 +1969,7 @@ describe('opsx-board flow', () => {
 
     // A task is done and nothing runs: Next goes on to Verify, though tasks stay open.
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:verify flow-change')
-    expect(await why(ui)).toBe('fills the prompt · 1 of 3 tasks done. Verify the change before the archive')
+    expect(await why(ui)).toBe('fills the prompt · key n · 1 of 3 tasks done. Verify the change before the archive')
     expect((await ui.find(RAIL))?.text).toContain('▶  Apply')
 
     // A main turn of the run works on: Next waits for it, and comes back once it ends.
@@ -1974,7 +1985,7 @@ describe('opsx-board flow', () => {
     await endTurn('t-c', 'aborted')
     await clock.advance(300)
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:apply flow-change')
-    expect(await why(ui)).toBe('fills the prompt · the apply run stopped. Apply again to go on')
+    expect(await why(ui)).toBe('fills the prompt · key n · the apply run stopped. Apply again to go on')
     await $.turn.start({ text: 'Go on.', turnId: 't-d' })
     await clock.advance(300)
     expect(await ui.find({ key: 'next' })).toBeUndefined()
@@ -1987,7 +1998,7 @@ describe('opsx-board flow', () => {
     await $.turn.complete({ answer: 'All checks passed. Ready for archive.', durationMs: 1, isAborted: false, turnId: 't-v', reason: 'answer' })
     await clock.advance(300)
     expect((await ui.find({ key: 'next' }))?.text).toBe('Next: /opsx:archive flow-change')
-    expect(await why(ui)).toBe('fills the prompt · the change is verified; 1 of 3 tasks done')
+    expect(await why(ui)).toBe('fills the prompt · key n · the change is verified; 1 of 3 tasks done')
     await ui.unmount()
   })
 
