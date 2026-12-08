@@ -1435,6 +1435,81 @@ describe('opsx-board', () => {
     expect(await complete('fix the csv')).toEqual([])
     expect((await autocomplete({ text: 'fix the csv', cursor: 11, token: 'csv', start: 8 })).suggestions).toEqual([{ text: 'other.md' }])
   })
+
+  test('a pin of a change that is not there names the change it may mean, and pins nothing', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    world(on, DEMO_FILES, 'main')
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    // A swap of two letters, of an active change and of an archived one.
+    expect((await $.command.run(typed('opsx-board', 'demo-chnage'))).text).toBe('No change "demo-chnage" here. Did you mean demo-change?')
+    expect((await $.command.run(typed('opsx-board', 'csv-imprt'))).text).toBe('No change "csv-imprt" here. Did you mean csv-import?')
+    // Nothing close: the active changes.
+    expect((await $.command.run(typed('opsx-board', 'pdf-render'))).text).toBe('No change "pdf-render" here, active or archived. Active: demo-change.')
+    await clock.advance(300)
+    const board = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    // The session still shows its only active change, unpinned.
+    expect((await board.find({ type: 'Text', text: /^gated-spec-driven/ }))?.text).toBe('gated-spec-driven · main')
+    // A change that is there pins, also an archived one.
+    expect((await $.command.run(typed('opsx-board', 'csv-import'))).text).toBe('OpenSpec pane open for csv-import.')
+    await clock.advance(300)
+    expect((await board.find({ type: 'Text', text: /^csv-import$/ }))?.text).toBe('csv-import')
+    await board.unmount()
+  })
+
+  test('the picker shows the tasks and the age of each change, and no Next of a change the pane left', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    world(
+      on,
+      {
+        ...DEMO_FILES,
+        [`${CWD}/openspec/changes/csv-done/proposal.md`]: '## Why\n',
+        [`${CWD}/openspec/changes/csv-done/tasks.md`]: '## 1. Export\n\n- [x] 1.1 Write it\n',
+        [`${CWD}/openspec/changes/gallery/proposal.md`]: '## Why\n',
+      },
+      'main',
+    )
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ key: 'next' }))?.text).toContain('demo-change')
+
+    // Back to the picker: until the refresh reads the folder, Next names no change the pane left.
+    await $.command.run(typed('opsx-board', 'auto'))
+    expect(await ui.find({ key: 'next' })).toBeUndefined()
+    await clock.advance(300)
+
+    // Each row: its tasks as a glyph and a count, then its age. A file's time here is its length,
+    // so every change was touched in 1970.
+    const row = async (name: string) => (await ui.find({ key: `pick:${name}` }))?.text
+    expect(await row('demo-change')).toMatch(/^◐  demo-change  4\/9 · 1970-01-01$/)
+    expect(await row('csv-done')).toMatch(/^✔  csv-done +1\/1 · 1970-01-01$/)
+    expect(await row('gallery')).toMatch(/^○  gallery +1970-01-01$/)
+    await ui.unmount()
+  })
+
+  test('the agents list says how many agents it leaves out, and shows them all on a press', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    world(on, DEMO_FILES)
+    let spawned = 0
+    on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: `agent-${++spawned}` }))
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    for (let i = 1; i <= 14; i++) {
+      await $.agent.spawn(spawn('general-purpose', `Check part ${i}`, 'Check it.'))
+    }
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const agentRows = async () => (await ui.findAll({ type: 'Button' })).filter(button => button.key?.startsWith('agent:') === true).length
+    expect(await agentRows()).toBe(12)
+    expect((await ui.find({ key: 'agents:all' }))?.text).toBe('+2 earlier · show all')
+    await ui.press({ key: 'agents:all' })
+    expect(await agentRows()).toBe(14)
+    expect((await ui.find({ key: 'agents:all' }))?.text).toBe('show the last 12')
+    await ui.unmount()
+  })
 })
 
 describe('opsx-board with other schemas', () => {

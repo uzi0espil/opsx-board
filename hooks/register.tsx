@@ -8,6 +8,7 @@ import type {
   Binding,
   BindingSource,
   BoardHints,
+  CandidateInfo,
   DesignView,
   Flags,
   Live,
@@ -44,6 +45,7 @@ import {
   changeFromArgs,
   changeFromBranch,
   changeOfPath,
+  closestNames,
   completeNames,
   completingCommand,
   countDone,
@@ -61,6 +63,7 @@ import {
 import { openItem, planFiles, refreshPlan } from './providers'
 import {
   archivedChanges,
+  changeProgress,
   collectDesigns,
   collectGit,
   collectSnapshot,
@@ -104,6 +107,8 @@ const LEDGER_MS = 5000
 const RECENT_MS = 30 * 60 * 1000
 const NAMES_MS = 5000
 const MAX_COMPLETIONS = 8
+const PROGRESS_MS = 30_000
+const MAX_SUGGESTIONS = 3
 // The built-in agents that never implement a task. The hints add the project's own.
 const NO_REPORT = ['Explore', 'Plan', 'claude-code-guide', 'statusline-setup']
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell'] as const
@@ -128,6 +133,8 @@ let isQueuedPr = false
 let lastCommandKey = ''
 // The change names of a folder that completions offer, read again once NAMES_MS old.
 let changeNames: { dir: string; at: number; active: string[]; archived: { name: string; date: string }[] } | undefined
+// The task counts the picker shows, by folder and change, with the touch time they were read at.
+const progressCache = new Map<string, { done: number; total: number; touchedAt: number; at: number }>()
 
 const applyNote = (change: string) => `
 
@@ -258,7 +265,7 @@ async function bind($: Engine, change: string, source: BindingSource): Promise<b
   if (!isChangeName(change)) {
     return false
   }
-  await update($, bindingAtom, b => ({ ...b, change, source, candidates: [], query: undefined }))
+  await update($, bindingAtom, b => ({ ...b, change, source, candidates: [], candidateInfo: undefined, query: undefined }))
   await update($, mainAtom, main => {
     const pre = main[PRE_CHANGE]
     if (pre === undefined) {
@@ -310,6 +317,11 @@ async function activeChanges($: Engine, dir: string): Promise<string[]> {
  * created or worked on heads the picker.
  */
 async function newestFirst($: Engine, dir: string, changes: readonly string[]): Promise<string[]> {
+  return byNewest(changes, await touchedTimes($, dir, changes))
+}
+
+/** When each change was last touched: the newest time of its folder, its proposal, and its tasks. */
+async function touchedTimes($: Engine, dir: string, changes: readonly string[]): Promise<Map<string, number>> {
   const timeOf = async (path: string) => (await $.fs.stat(path).catch(() => undefined))?.mtimeMs ?? 0
   const times = new Map<string, number>()
   for (const name of changes) {
@@ -317,7 +329,32 @@ async function newestFirst($: Engine, dir: string, changes: readonly string[]): 
     times.set(name, Math.max(await timeOf(base), await timeOf(`${base}/proposal.md`), await timeOf(`${base}/tasks.md`)))
   }
 
-  return [...changes].sort((a, b) => (times.get(b) ?? 0) - (times.get(a) ?? 0) || a.localeCompare(b))
+  return times
+}
+
+const byNewest = (changes: readonly string[], times: ReadonlyMap<string, number>): string[] =>
+  [...changes].sort((a, b) => (times.get(b) ?? 0) - (times.get(a) ?? 0) || a.localeCompare(b))
+
+/**
+ * What the picker shows of each change: its tasks done and in all, and when it was last touched.
+ * A change's count is read again once PROGRESS_MS old, or as soon as the change is touched.
+ */
+async function candidateInfo($: Engine, dir: string, changes: readonly string[], times: ReadonlyMap<string, number>): Promise<Record<string, CandidateInfo>> {
+  const now = await $.clock.now()
+  const info: Record<string, CandidateInfo> = {}
+  for (const name of changes) {
+    const key = `${dir}|${name}`
+    const touchedAt = times.get(name) ?? 0
+    let known = progressCache.get(key)
+    if (known === undefined || known.touchedAt !== touchedAt || now - known.at >= PROGRESS_MS) {
+      const progress = await changeProgress($, dir, name).catch(() => ({ done: 0, total: 0 }))
+      known = { ...progress, touchedAt, at: now }
+      progressCache.set(key, known)
+    }
+    info[name] = { done: known.done, total: known.total, touchedAt }
+  }
+
+  return info
 }
 
 /**
@@ -391,9 +428,13 @@ async function resolveBinding($: Engine, dir: string): Promise<void> {
       return
     }
     if (binding.change === undefined || !changes.includes(binding.change)) {
-      const candidates = await newestFirst($, dir, changes)
+      const times = await touchedTimes($, dir, changes)
+      const candidates = byNewest(changes, times)
+      const info = await candidateInfo($, dir, candidates, times)
       // Unless the session bound a change meanwhile, by a tool call that ended during this read.
-      await update($, bindingAtom, b => (b.change !== binding.change ? b : { ...b, change: undefined, source: undefined, candidates }))
+      await update($, bindingAtom, b =>
+        b.change !== binding.change ? b : { ...b, change: undefined, source: undefined, candidates, candidateInfo: info },
+      )
     }
   }
   // No active change: a bound change stays, so an archived change still shows its end state.
@@ -674,6 +715,7 @@ async function startSession($: Engine, dir: string): Promise<void> {
   ledger = undefined
   claimedChanges.clear()
   changeNames = undefined
+  progressCache.clear()
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
   $.clock.after(200, () => {
@@ -687,6 +729,33 @@ async function startSession($: Engine, dir: string): Promise<void> {
 const MAIN_SCREEN_NOTE =
   'It sits inline above the prompt: on the main screen a pane does not dock, and its ✕ takes no click. Close it with /opsx-board close, or with ctrl+x tab, then ctrl+x x.'
 
+/** `a`, `a or b`, `a, b, or c`. */
+const orList = (names: readonly string[]): string =>
+  names.length <= 2 ? names.join(' or ') : `${names.slice(0, -1).join(', ')}, or ${names.at(-1)}`
+
+/**
+ * Why `/opsx-board <name>` pins nothing: no such change, active or archived, in the session's
+ * folder. The answer names the changes the name may mean, else the active ones. The change the
+ * pane shows always pins, also when it sits in a worktree the session left.
+ */
+async function missingChange($: Engine, name: string): Promise<string | undefined> {
+  const dir = await sessionCwd($)
+  if ((await read($, snapshotAtom))?.change === name || (await hasChange($, dir, name))) {
+    return undefined
+  }
+  // Read afresh: the typeahead's names may be older than a change just created.
+  changeNames = undefined
+  const { active, archived } = await namesOf($, dir)
+  const close = closestNames([...active, ...archived.map(item => item.name)], name, MAX_SUGGESTIONS)
+  if (close.length > 0) {
+    return `No change "${name}" here. Did you mean ${orList(close)}?`
+  }
+  const listed = active.slice(0, 5)
+  const more = active.length > listed.length ? ` (+${active.length - listed.length} more)` : ''
+
+  return `No change "${name}" here, active or archived.${listed.length === 0 ? '' : ` Active: ${listed.join(', ')}${more}.`}`
+}
+
 async function runBoardCommand($: Engine, arg: string, isFullscreen: boolean): Promise<string> {
   // The command shows the board itself, also when the pane last showed a document.
   await update($, readerAtom, () => null)
@@ -697,8 +766,15 @@ async function runBoardCommand($: Engine, arg: string, isFullscreen: boolean): P
   }
   if (arg === 'auto') {
     await update($, bindingAtom, b => ({ ...b, source: undefined, change: undefined }))
-  } else if (arg !== '' && !(await bind($, arg, 'pinned'))) {
-    return `"${arg}" is not a change name. A change name is kebab-case, such as add-csv-export.`
+  } else if (arg !== '') {
+    if (!isChangeName(arg)) {
+      return `"${arg}" is not a change name. A change name is kebab-case, such as add-csv-export.`
+    }
+    const missing = await missingChange($, arg)
+    if (missing !== undefined) {
+      return missing
+    }
+    await bind($, arg, 'pinned')
   }
   await update($, bindingAtom, b => ({ ...b, dismissedFor: undefined }))
   const opened = await $.ui.open({ id: PANE, title: TITLE })

@@ -348,9 +348,13 @@ export type Binding = {
   change?: string
   source?: BindingSource
   candidates: string[]
+  /** What the picker shows of each candidate: its tasks done and in all, and when it was last touched. */
+  candidateInfo?: Record<string, CandidateInfo>
   dismissedFor?: string
   query?: string
 }
+
+export type CandidateInfo = { done: number; total: number; touchedAt: number }
 
 /** The other sessions of the bound change: their tokens, their count, and the phases they spent tokens in. */
 export type Others = { usage: Usage; sessions: number; activeChanges: string[]; phases?: string[] }
