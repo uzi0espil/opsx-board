@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
@@ -65,6 +65,8 @@ type World = {
   repoRoot: string | null
   toasts: string[]
   tools: string[]
+  /** The commands the board registers, and whether each runs at once, mid-turn. */
+  registered: { name: string; immediate?: true }[]
   statuses: (string | undefined)[]
   opened: string[]
   closed: string[]
@@ -148,6 +150,7 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
     repoRoot: CWD,
     toasts: [],
     tools: [],
+    registered: [],
     statuses: [],
     opened: [],
     closed: [],
@@ -200,7 +203,11 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
   on('session.id', () => ({ value: 'sess-1' }))
   // The repository of the session: the main working tree's root, also from a worktree.
   on('session.repo', () => ({ value: state.repoRoot === null ? null : { root: state.repoRoot, remote: null, internal: false, name: null } }))
-  on('command.register', () => ({ value: { command: 'opsx-board' } }))
+  on('command.register', (_, e) => {
+    state.registered.push({ name: e.name, immediate: e.immediate })
+
+    return { value: { command: e.name } }
+  })
   on('tool.register', (_, e) => {
     state.tools.push(e.name)
 
@@ -1365,6 +1372,57 @@ describe('opsx-board', () => {
     expect((await ui.find({ type: 'Text', text: /^extra-13$/ }))?.text).toBe('extra-13')
     expect(await ui.find({ key: 'pick-search' })).toBeUndefined()
     await ui.unmount()
+  })
+
+  test('/opsx-board runs at once, and change names complete after it and after the /opsx: commands', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const state = world(
+      on,
+      {
+        ...DEMO_FILES,
+        [`${CWD}/openspec/changes/csv-export/proposal.md`]: '## Why\n',
+        // csv-import was archived twice; csv-export was archived once and is active again.
+        [`${CWD}/openspec/changes/archive/2026-09-30-csv-import/proposal.md`]: '## Why\n',
+        [`${CWD}/openspec/changes/archive/2026-10-01-closing-notes/proposal.md`]: '## Why\n',
+        [`${CWD}/openspec/changes/archive/2026-08-01-csv-export/proposal.md`]: '## Why\n',
+      },
+      'main',
+    )
+    // The row of another plugin: the board's rows come after it.
+    on('prompt.autocomplete', () => ({ suggestions: [{ text: 'other.md' }] }))
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    expect(state.registered).toEqual([{ name: 'opsx-board', immediate: true }])
+
+    // The prompt box raises `prompt.autocomplete`, which a test's `$` raises too, though its
+    // types list only the events a plugin may call.
+    const autocomplete = (e: PromptAutocompleteInput): Promise<PromptAutocompleteResult> =>
+      ($.prompt as unknown as { autocomplete: (e: PromptAutocompleteInput) => Promise<PromptAutocompleteResult> }).autocomplete(e)
+    const complete = async (text: string) => {
+      const token = /\S*$/.exec(text)?.[0] ?? ''
+      const { suggestions } = await autocomplete({ text, cursor: text.length, token, start: text.length - token.length })
+
+      return suggestions.slice(1).map(row => `${row.text} · ${row.description}`)
+    }
+    // Names that start with the word first: the words of the command, the active changes
+    // newest first, then the archived ones, newest first.
+    expect(await complete('/opsx-board c')).toEqual([
+      'close · closes the pane',
+      'csv-export · active change',
+      'csv-import · archived 2026-10-22',
+      'closing-notes · archived 2026-10-01',
+      'demo-change · active change',
+    ])
+    expect(await complete('/opsx-board a')).toEqual(['auto · lets the session choose the change', 'demo-change · active change'])
+    expect(await complete('/opsx-board csv-e')).toEqual(['csv-export · active change'])
+    // A workflow command takes an active change only.
+    expect(await complete('/opsx:apply c')).toEqual(['csv-export · active change', 'demo-change · active change'])
+    expect(await complete('  /opsx:archive DEMO')).toEqual(['demo-change · active change'])
+    // An explore topic, a second argument, and prose complete nothing.
+    expect(await complete('/opsx:explore c')).toEqual([])
+    expect(await complete('/opsx:apply demo-change c')).toEqual([])
+    expect(await complete('fix the csv')).toEqual([])
+    expect((await autocomplete({ text: 'fix the csv', cursor: 11, token: 'csv', start: 8 })).suggestions).toEqual([{ text: 'other.md' }])
   })
 })
 

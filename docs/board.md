@@ -32,7 +32,8 @@ Claude Code seats a pane when it opens it. When a terminal that was too narrow w
 columns in the fullscreen layout, the board closes its pane and opens it again, so that it docks
 beside the transcript.
 
-Close the pane with the `✕` on its frame, or with `/opsx-board close`. On the main screen, the pane
+Close the pane with the `✕` on its frame, or with `/opsx-board close`. `/opsx-board` runs at once,
+also while Claude works: it does not wait for the turn to end. On the main screen, the pane
 stays inline at every width, and Claude Code takes no mouse click, so the `✕` does not answer.
 There, close it with `/opsx-board close`, or focus it with `ctrl+x tab` and close it with
 `ctrl+x x`. When `/opsx-board` opens the pane on the main screen, its answer says so.
@@ -55,6 +56,13 @@ Each session follows its own change. These bind it:
 The pane lists the active changes to pick from, newest first. A search field above the list
 narrows it to the changes whose name holds every word typed, in any case, and Enter picks the
 first of them. Without a search, the list shows the 12 newest.
+
+The typeahead of the prompt completes change names. After `/opsx-board`, it offers `auto`,
+`close`, the active changes, and the archived changes. After `/opsx:continue`, `/opsx:apply`,
+`/opsx:verify`, `/opsx:sync`, and `/opsx:archive`, it offers the active changes. It lists up to 8
+names that hold the word typed, in any case, those that start with it first. It offers nothing
+before the first letter of the name, and nothing after `/opsx:explore`, whose argument is mostly a
+topic.
 
 The board reads the folder that the session works in, and it follows the session into a worktree
 and out of it. A session can leave a worktree that still holds the bound change, for a folder

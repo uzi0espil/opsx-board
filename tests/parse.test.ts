@@ -5,6 +5,8 @@ import {
   changeFromBranch,
   changeOfPath,
   classifyCommits,
+  completeNames,
+  completingCommand,
   countFindings,
   createdChanges,
   designFromArgs,
@@ -209,6 +211,28 @@ describe('parse', () => {
     expect(matchChanges(['csv-export', 'csv-import-86abc', 'gallery'], ' CSV 86abc ')).toEqual(['csv-import-86abc'])
     expect(matchChanges(['csv-export', 'gallery'], '')).toEqual(['csv-export', 'gallery'])
     expect(matchChanges(['csv-export', 'gallery'], 'pdf')).toEqual([])
+  })
+
+  test('the first argument of a command that takes a change, and the names that complete it', async () => {
+    const at = (text: string) => completingCommand(text, text.length - 1)
+    expect(at('/opsx-board d')).toBe('opsx-board')
+    expect(at('  /opsx:apply d')).toBe('opsx:apply')
+    expect(at('/opsx:archive\td')).toBe('opsx:archive')
+    // Only the first argument, of a command that begins the prompt and takes a change.
+    expect(at('/opsx:apply demo-change d')).toBeUndefined()
+    expect(at('please run /opsx-board d')).toBeUndefined()
+    expect(at('/opsx:explore d')).toBeUndefined()
+    expect(at('/opsx:propose d')).toBeUndefined()
+    expect(at('/opsx-boardd')).toBeUndefined()
+
+    const names = ['add-csv-export', 'csv-import', 'gallery', 'csv-import']
+    // Those that start with the word come first, each group in the order given; any case.
+    expect(completeNames(names, 'CSV', 8)).toEqual(['csv-import', 'add-csv-export'])
+    expect(completeNames(names, 'x', 8)).toEqual(['add-csv-export'])
+    // A name typed in full completes nothing more.
+    expect(completeNames(names, 'gallery', 8)).toEqual([])
+    expect(completeNames(names, 'csv-import', 8)).toEqual([])
+    expect(completeNames(names, 'e', 2)).toEqual(['add-csv-export', 'gallery'])
   })
 
   test('the host of a remote URL, and the kind its name tells', async () => {

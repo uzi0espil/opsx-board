@@ -317,6 +317,34 @@ export const matchChanges = (names: readonly string[], query: string): string[] 
 }
 
 /**
+ * The commands whose first argument completes to a change name. `/opsx-board` also takes
+ * `auto`, `close`, and an archived change. `/opsx:explore` is not one: its argument is mostly
+ * a topic, and a word of the topic would raise change names.
+ */
+export const COMPLETING_COMMANDS: readonly string[] = ['opsx-board', 'opsx:continue', 'opsx:apply', 'opsx:verify', 'opsx:sync', 'opsx:archive']
+
+/**
+ * The command whose first argument the word at `start` is, when the prompt begins with that
+ * command, such as `/opsx:apply <word>`. Any other word completes nothing.
+ */
+export const completingCommand = (text: string, start: number): string | undefined => {
+  const command = /^\s*\/([a-z][\w:-]*)\s+$/.exec(text.slice(0, start))?.[1]
+
+  return command !== undefined && COMPLETING_COMMANDS.includes(command) ? command : undefined
+}
+
+/**
+ * The names that complete `token`, best first: those that start with it, then those that hold
+ * it, in any case, each in the order given. A name typed in full completes nothing.
+ */
+export const completeNames = (names: readonly string[], token: string, max: number): string[] => {
+  const word = token.toLowerCase()
+  const holding = [...new Set(names)].filter(name => name !== word && name.includes(word))
+
+  return [...holding.filter(name => name.startsWith(word)), ...holding.filter(name => !name.startsWith(word))].slice(0, max)
+}
+
+/**
  * The change name an `/opsx:*` command names: a single kebab-case argument, as the
  * session-title hook reads `/opsx:propose <name>`. A sentence names no change.
  */
