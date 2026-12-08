@@ -1,7 +1,7 @@
 // opsx-board: a live pane for the OpenSpec lifecycle of the change this session works on.
 // It observes the workflow (CLI JSON, files, git, session events) and changes no workflow file.
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, RenderInput, Register } from 'claude-code'
+import type { EngineInterface, PromptAutocompleteSuggestion, RenderInput, Register } from 'claude-code'
 
 import type {
   AgentRun,
@@ -44,6 +44,8 @@ import {
   changeFromArgs,
   changeFromBranch,
   changeOfPath,
+  completeNames,
+  completingCommand,
   countDone,
   countFindings,
   createdChanges,
@@ -58,6 +60,7 @@ import {
 } from './parse'
 import { openItem, planFiles, refreshPlan } from './providers'
 import {
+  archivedChanges,
   collectDesigns,
   collectGit,
   collectSnapshot,
@@ -99,6 +102,8 @@ const GIT_MS = 30_000
 const PR_MS = 60_000
 const LEDGER_MS = 5000
 const RECENT_MS = 30 * 60 * 1000
+const NAMES_MS = 5000
+const MAX_COMPLETIONS = 8
 // The built-in agents that never implement a task. The hints add the project's own.
 const NO_REPORT = ['Explore', 'Plan', 'claude-code-guide', 'statusline-setup']
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell'] as const
@@ -121,6 +126,8 @@ let isQueued = false
 let isQueuedGit = false
 let isQueuedPr = false
 let lastCommandKey = ''
+// The change names of a folder that completions offer, read again once NAMES_MS old.
+let changeNames: { dir: string; at: number; active: string[]; archived: { name: string; date: string }[] } | undefined
 
 const applyNote = (change: string) => `
 
@@ -309,6 +316,51 @@ async function newestFirst($: Engine, dir: string, changes: readonly string[]): 
   }
 
   return [...changes].sort((a, b) => (times.get(b) ?? 0) - (times.get(a) ?? 0) || a.localeCompare(b))
+}
+
+/**
+ * The active changes of a folder, newest first, and its archived changes that are not active
+ * again. Typing a name asks at each key, so the names are read again only once NAMES_MS old.
+ */
+async function namesOf($: Engine, dir: string): Promise<{ active: string[]; archived: { name: string; date: string }[] }> {
+  const now = await $.clock.now()
+  if (changeNames !== undefined && changeNames.dir === dir && now - changeNames.at < NAMES_MS) {
+    return changeNames
+  }
+  const active = await newestFirst($, dir, await activeChanges($, dir))
+  const archived = (await archivedChanges($, dir)).filter(item => !active.includes(item.name))
+  changeNames = { dir, at: now, active, archived }
+
+  return changeNames
+}
+
+/**
+ * The rows the typeahead gets for the first argument of `/opsx-board` or of an `/opsx:`
+ * command that takes a change: the change names that hold the word typed. Any other word
+ * gets none, and reads no file.
+ */
+async function completions($: Engine, text: string, start: number, token: string): Promise<PromptAutocompleteSuggestion[]> {
+  const command = completingCommand(text, start)
+  if (command === undefined) {
+    return []
+  }
+  const { active, archived } = await namesOf($, await sessionCwd($))
+  const changes = active.map(name => ({ name, description: 'active change' }))
+  const rows =
+    command === COMMAND
+      ? [
+          { name: 'auto', description: 'lets the session choose the change' },
+          { name: 'close', description: 'closes the pane' },
+          ...changes,
+          ...archived.map(item => ({ name: item.name, description: `archived ${item.date}` })),
+        ]
+      : changes
+
+  return completeNames(
+    rows.map(row => row.name),
+    token,
+    MAX_COMPLETIONS,
+  ).map(name => ({ text: name, description: rows.find(row => row.name === name)?.description }))
 }
 
 // The bindings that only a command, a pin, a pick, or the session's own work changes.
@@ -593,6 +645,8 @@ async function startSession($: Engine, dir: string): Promise<void> {
     name: COMMAND,
     description: 'Show the OpenSpec stage of this session’s change in a pane',
     argumentHint: '[change | auto | close]',
+    // It changes only the board's own state, so it need not wait for a turn to end.
+    immediate: true,
   })
   if (isReportTool) {
     await $.tool.register({
@@ -617,6 +671,7 @@ async function startSession($: Engine, dir: string): Promise<void> {
   // A new session finds its project, and looks for old ledgers, afresh.
   ledger = undefined
   claimedChanges.clear()
+  changeNames = undefined
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
   $.clock.after(200, () => {
@@ -1141,6 +1196,15 @@ export const register: Register = (on, options) => {
     const note = e.command === 'opsx:apply' ? await applyNoteFor($) : undefined
 
     return note === undefined ? ran : { ...ran, context: [...(ran.context ?? []), note] }
+  })
+
+  // The change names join the typeahead's rows, after those of the engine and other plugins.
+  on('prompt.autocomplete', async ($, e, next) => {
+    const ran = await next(e)
+    // A read that fails costs the board's rows, never the typeahead.
+    const mine = await completions($, e.text, e.start, e.token).catch(() => [])
+
+    return mine.length === 0 ? ran : { suggestions: [...ran.suggestions, ...mine] }
   })
 
   on('prompt.submit', async ($, e, next) => {

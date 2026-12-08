@@ -6,6 +6,7 @@ import type { ArtifactRow, BoardHints, DesignHints, DesignRun, DesignView, Snaps
 import { readPullRequest } from './hosts'
 import {
   classifyCommits,
+  isChangeName,
   parseCreated,
   parseDecisions,
   parseJson,
@@ -300,14 +301,37 @@ export async function hasChange($: Engine, cwd: string, change: string): Promise
   return markers.some(Boolean) || (await findArchived($, cwd, change)) !== undefined
 }
 
+// An archive folder: the date of the archive, then the change's name.
+const ARCHIVED = /^\d{4}-\d{2}-\d{2}-/
+
 async function findArchived($: Engine, cwd: string, change: string): Promise<string | undefined> {
   const entries = await $.fs.list(`${cwd}/openspec/changes/archive`).catch(() => [])
 
   return entries
-    .filter(entry => entry.kind === 'dir' && /^\d{4}-\d{2}-\d{2}-/.test(entry.name) && entry.name.slice(11) === change)
+    .filter(entry => entry.kind === 'dir' && ARCHIVED.test(entry.name) && entry.name.slice(11) === change)
     .map(entry => entry.name)
     .sort()
     .at(-1)
+}
+
+/**
+ * The archived changes of a folder, newest first: each kebab-case name once, with the date of
+ * its latest archive.
+ */
+export async function archivedChanges($: Engine, cwd: string): Promise<{ name: string; date: string }[]> {
+  const entries = await $.fs.list(`${cwd}/openspec/changes/archive`).catch(() => [])
+  const latest = new Map<string, string>()
+  for (const entry of entries) {
+    const name = entry.name.slice(11)
+    const date = entry.name.slice(0, 10)
+    if (entry.kind === 'dir' && ARCHIVED.test(entry.name) && isChangeName(name) && date > (latest.get(name) ?? '')) {
+      latest.set(name, date)
+    }
+  }
+
+  return [...latest]
+    .map(([name, date]) => ({ name, date }))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name))
 }
 
 const designDir = (hints: DesignHints, view: string): string => hints.dir.replace(/\{id\}/g, view)

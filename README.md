@@ -91,6 +91,9 @@ the stage.
 | `/opsx-board auto` | Lets the session choose the change again |
 | `/opsx-board close` | Closes the pane |
 
+`/opsx-board` runs at once, also while Claude works. After it, and after the `/opsx:` commands
+that take a change, the typeahead completes the change names.
+
 Every row acts on a click: a section folds, an artifact opens in the pane, an agent opens its
 session (`← Main session` brings you back), the PR or MR opens in the browser, and Next fills
 the prompt. See [Clicks](docs/board.md#clicks).
