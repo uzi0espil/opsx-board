@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
+import { nextNote } from '../hooks/model'
 import { readHints } from '../hooks/schema'
 import { STAGES, flowOf, nextStep, stageKind, stagesOf } from '../hooks/stages'
 import type { AgentRun, Live, Snapshot } from '../types'
@@ -76,5 +77,16 @@ describe('stages', () => {
     }
     expect(nextStep(flowOf(planning, LIVE, [agent], 0))).toBeUndefined()
     expect(nextStep(flowOf(snapshot({ archivedAs: '2026-11-11-csv-export', isPlanningComplete: true }), LIVE, [], 0))).toBeUndefined()
+  })
+
+  test('the status line names the next step without the change it begins with', () => {
+    const step = (text: string) => ({ text, why: '' })
+    expect(nextNote(step('/opsx:verify csv-export'), 'csv-export')).toBe('next /opsx:verify')
+    // Other arguments stay: a design's view, a change other than the line's.
+    expect(nextNote(step('/designer update export-dialog'), 'csv-export')).toBe('next /designer update export-dialog')
+    expect(nextNote(step('/opsx:apply csv-export-2'), 'csv-export')).toBe('next /opsx:apply csv-export-2')
+    // A command that waits for its argument, before any change.
+    expect(nextNote(step('/opsx:propose '), undefined)).toBe('next /opsx:propose')
+    expect(nextNote(undefined, 'csv-export')).toBeUndefined()
   })
 })

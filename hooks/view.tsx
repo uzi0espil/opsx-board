@@ -231,13 +231,14 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
   const draw = (kind: StageKind | undefined) =>
     kind?.section === undefined || isHidden(flow, kind.key) ? null : kind.section(pane, stageOf(stages, kind.key))
 
+  // The hotkey `n` presses Next while the pane holds the keys; in the prompt, `n` types.
   const nextCard =
     next === undefined ? null : (
       <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor="suggestion" paddingX={1}>
-        <Button key="next" variant="primary" onPress={() => void $.prompt.fill({ text: next.text })}>
+        <Button key="next" variant="primary" hotkey="n" onPress={() => void $.prompt.fill({ text: next.text })}>
           {`Next: ${next.text.trim()}`}
         </Button>
-        <Text dimColor wrap="truncate-end">{`fills the prompt · ${next.why}`}</Text>
+        <Text dimColor wrap="truncate-end">{`fills the prompt · key n · ${next.why}`}</Text>
       </Box>
     )
 

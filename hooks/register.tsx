@@ -36,7 +36,7 @@ import {
   zeroUsage,
 } from './ledger'
 import { currentStage, phaseOfStage, statusLine } from './model'
-import { stagesOf } from './stages'
+import { flowOf, nextStep, stagesOf } from './stages'
 import { groupViews } from './stages/apply'
 import { findingsNote, isApplyRun, isDesigning, isExploring } from './stages/evidence'
 import { prWords } from './hosts'
@@ -230,8 +230,10 @@ async function showStatus($: Engine): Promise<void> {
   const hints = await read($, hintsAtom)
   const own = agents.filter(agent => agent.change === binding.change)
   const shown = snap !== null && snap.change === binding.change ? snap : null
-  const stages = stagesOf(shown, live, own, now, [], hints)
-  $.ui.status(statusLine(shown, stages, groupViews(shown, own, reports, live, hints), live))
+  // The flow and the next step the pane draws: the phases with tokens only tell whether
+  // Explore ran, which moves neither the current stage nor Next.
+  const flow = flowOf(shown, live, own, now, [], hints)
+  $.ui.status(statusLine(shown, flow.stages, groupViews(shown, own, reports, live, hints), live, nextStep(flow)))
 }
 
 /** A toast about the workflow. */
