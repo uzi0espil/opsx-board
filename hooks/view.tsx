@@ -9,7 +9,7 @@ import type { AgentRun, Binding, BoardHints, Flags, Live, MainUsage, Others, Pla
 import { prWords } from './hosts'
 import { PRE_CHANGE, addUsage, agentTokens, sessionUsage, tokensOf } from './ledger'
 import { currentStage, stageText } from './model'
-import { formatDuration, formatTokens, matchChanges, reflowTables } from './parse'
+import { formatAge, formatDuration, formatTokens, matchChanges, reflowTables } from './parse'
 import { STAGES, flowOf, isHidden, nextStep, stageKind } from './stages'
 import type { PaneContext, StageKind, StageState } from './stages'
 import { groupViews } from './stages/apply'
@@ -89,18 +89,22 @@ function mainSessionButton($: Engine, e: RenderInput<'Pane'>, Button: Elements['
 
 // The most changes the picker lists while a search field can narrow them.
 const MAX_PICK = 12
+// The agents the list shows unless the person asks for all, and the flag that asks.
+const AGENT_ROWS = 12
+const ALL_AGENTS = 'agents:all'
 
 /**
  * The active changes to pick from, newest first. Where the surface has a text field, a search
  * above the list narrows it, Enter picks the first match, and the list shows MAX_PICK rows.
  */
-function picker($: Engine, e: RenderInput<'Pane'>, binding: Binding, actions: PaneActions) {
+function picker($: Engine, e: RenderInput<'Pane'>, binding: Binding, actions: PaneActions, body: number, now: number) {
   const elements = $.ui.resolve(e)
   const { Box, Text, Button } = elements
   const Input = 'Input' in elements ? elements.Input : undefined
   const query = binding.query ?? ''
   const matches = matchChanges(binding.candidates, query)
   const shown = Input === undefined ? matches : matches.slice(0, MAX_PICK)
+  const nameWidth = Math.max(8, Math.min(Math.max(0, ...shown.map(name => name.length)), body - 24))
 
   return (
     <Box flexDirection="column" marginTop={1} paddingLeft={INDENT}>
@@ -123,12 +127,25 @@ function picker($: Engine, e: RenderInput<'Pane'>, binding: Binding, actions: Pa
           />
         </Box>
       )}
-      {shown.map(name => (
-        <Button key={`pick:${name}`} plain onPress={() => void actions.pick(name)}>
-          <Text dimColor>{'○  '}</Text>
-          <Text bold>{name}</Text>
-        </Button>
-      ))}
+      {shown.map(name => {
+        // Its tasks as a glyph and a count, and when it was last touched.
+        const info = binding.candidateInfo?.[name]
+        const glyph = info === undefined || info.done === 0 ? 'pending' : info.done >= info.total ? 'done' : 'partial'
+        const note = [
+          info === undefined || info.total === 0 ? undefined : `${info.done}/${info.total}`,
+          info === undefined || info.touchedAt <= 0 ? undefined : formatAge(info.touchedAt, now),
+        ]
+          .filter(part => part !== undefined)
+          .join(' · ')
+
+        return (
+          <Button key={`pick:${name}`} plain onPress={() => void actions.pick(name)}>
+            <Text color={STAGE_COLOR[glyph]} dimColor={glyph === 'pending'}>{`${STAGE_GLYPH[glyph]}  `}</Text>
+            <Text bold>{fit(name, nameWidth)}</Text>
+            <Text dimColor>{note === '' ? '' : `  ${note}`}</Text>
+          </Button>
+        )
+      })}
       {matches.length > shown.length ? <Text dimColor>{`+${matches.length - shown.length} more · type to narrow`}</Text> : null}
       {matches.length === 0 ? <Text dimColor>{`No change matches “${query.trim()}”.`}</Text> : null}
     </Box>
@@ -150,9 +167,12 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
       .map(([phase]) => phase),
     ...(others.phases ?? []),
   ]
-  const flow = flowOf(snap, live, changeAgents, now, seenPhases, hints)
+  // The snapshot of the bound change, or design mode's (its change ''): never one left from a
+  // change the pane no longer shows, whose Next would fill another change's command.
+  const shown = snap !== null && snap.change === (change ?? '') ? snap : null
+  const flow = flowOf(shown, live, changeAgents, now, seenPhases, hints)
   const stages = flow.stages
-  const views = groupViews(snap, changeAgents, reports, live, hints)
+  const views = groupViews(shown, changeAgents, reports, live, hints)
   const next = nextStep(flow)
   const current = currentStage(stages)
 
@@ -288,7 +308,7 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
         </Box>
         {hasPreChangeWork && change === undefined ? rail : null}
         {change === undefined ? exploreSection : null}
-        {binding.candidates.length > 1 ? picker($, e, binding, actions) : null}
+        {binding.candidates.length > 1 ? picker($, e, binding, actions, body, now) : null}
         {draw(stageKind('design'))}
         {nextCard}
       </Box>
@@ -358,13 +378,21 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
 
   // ── sections ───────────────────────────────────────────────────────────
   const agentRows = changeAgents.filter(agent => agent.phase !== 'other' || isRunning(agent))
+  // The last AGENT_ROWS, unless the person asked for all; a row says how many are left out.
+  const isAllAgents = expanded[ALL_AGENTS] === true
+  const earlier = isAllAgents ? 0 : Math.max(0, agentRows.length - AGENT_ROWS)
   const mainPhases = Object.entries(main[change] ?? {}).filter(([, usage]) => tokensOf(usage) > 0)
   const labelWidth = Math.max(12, Math.min(34, body - 42))
   const agentsSection =
     agentRows.length === 0 && mainPhases.length === 0
       ? null
       : section('agents', 'Agents & tokens', undefined, true, noteText(`${formatTokens(tokensOf(mine))} this session`), () => [
-          ...agentRows.slice(-12).map(agent => (
+          agentRows.length <= AGENT_ROWS ? null : (
+            <Button key={ALL_AGENTS} plain onPress={() => void actions.setExpanded(ALL_AGENTS, !isAllAgents)}>
+              <Text dimColor>{isAllAgents ? `show the last ${AGENT_ROWS}` : `+${earlier} earlier · show all`}</Text>
+            </Button>
+          ),
+          ...agentRows.slice(earlier).map(agent => (
             <Button key={`agent:${agent.id}`} plain onPress={openAgent(agent)}>
               <Text color={isRunning(agent) ? 'warning' : agent.status === 'failed' ? 'error' : 'success'}>
                 {`${isRunning(agent) ? '▶' : agent.status === 'failed' ? '✖' : '✔'} `}

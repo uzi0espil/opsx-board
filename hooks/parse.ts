@@ -344,6 +344,57 @@ export const completeNames = (names: readonly string[], token: string, max: numb
   return [...holding.filter(name => name.startsWith(word)), ...holding.filter(name => !name.startsWith(word))].slice(0, max)
 }
 
+/** The edits (insert, delete, replace) that turn `a` into `b`: their Levenshtein distance. */
+const editDistance = (a: string, b: string): number => {
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min((row[j] ?? 0) + 1, (next[j - 1] ?? 0) + 1, (row[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    row = next
+  }
+
+  return row[b.length] ?? 0
+}
+
+/**
+ * The names a mistyped name may mean, closest first: those that hold it or that it holds, then
+ * those a few edits away, at most max(2, a third of its length). Ties keep the order given.
+ */
+export const closestNames = (names: readonly string[], typed: string, max: number): string[] => {
+  const word = typed.toLowerCase()
+  const limit = Math.max(2, Math.floor(word.length / 3))
+  const scored = [...new Set(names)]
+    .filter(name => name !== word)
+    .map((name, index) => ({ name, index, score: name.includes(word) || word.includes(name) ? 0 : editDistance(word, name) }))
+    .filter(item => item.score <= limit)
+
+  return scored
+    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .slice(0, max)
+    .map(item => item.name)
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** How long ago `at` was, for a row: `now`, `12m ago`, `5h ago`, `3d ago`, else its date. */
+export const formatAge = (at: number, now: number): string => {
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000)
+  if (minutes < 1) {
+    return 'now'
+  }
+  if (minutes < 60) {
+    return `${minutes}m ago`
+  }
+  if (minutes < 24 * 60) {
+    return `${Math.floor(minutes / 60)}h ago`
+  }
+  const days = Math.floor((now - at) / DAY_MS)
+
+  return days < 30 ? `${days}d ago` : new Date(at).toISOString().slice(0, 10)
+}
+
 /**
  * The change name an `/opsx:*` command names: a single kebab-case argument, as the
  * session-title hook reads `/opsx:propose <name>`. A sentence names no change.

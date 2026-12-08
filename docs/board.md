@@ -43,7 +43,10 @@ There, close it with `/opsx-board close`, or focus it with `ctrl+x tab` and clos
 Each session follows its own change. These bind it:
 
 - The change that an `/opsx:*` command names, such as `/opsx:propose csv-export`. Also
-  `/opsx-board <change>`, which pins the pane to the change until `/opsx-board auto`.
+  `/opsx-board <change>`, which pins the pane to the change until `/opsx-board auto`. It pins
+  only a change of the session's folder, active or archived. For another name it pins nothing
+  and names the changes that the name may mean, such as `Did you mean csv-export?`, else the
+  active changes.
 - The change that the session creates: an `openspec new change <name>` that it runs, as
   `/opsx:propose` and `/opsx:new` do. This binds also when the command named no change, such as
   a `/opsx:propose` that the model runs with a sentence. A pinned change stays.
@@ -53,9 +56,11 @@ Each session follows its own change. These bind it:
   written in another change later moves nothing.
 - The change picked in the pane.
 
-The pane lists the active changes to pick from, newest first. A search field above the list
-narrows it to the changes whose name holds every word typed, in any case, and Enter picks the
-first of them. Without a search, the list shows the 12 newest.
+The pane lists the active changes to pick from, newest first. Each row shows the tasks of the
+change, as a glyph (`○` none done, `◐` some, `✔` all) and a count such as `3/9`, and how long ago
+its folder, proposal, or tasks changed, such as `2h ago`. A change without tasks shows its age
+only. A search field above the list narrows it to the changes whose name holds every word typed,
+in any case, and Enter picks the first of them. Without a search, the list shows the 12 newest.
 
 The typeahead of the prompt completes change names. After `/opsx-board`, it offers `auto`,
 `close`, the active changes, and the archived changes. After `/opsx:continue`, `/opsx:apply`,
@@ -111,7 +116,7 @@ Every row acts on a click:
 | Task group | Folds or unfolds its tasks |
 | Agent cell of a task group (`general-purpose 44k 2m`) | Opens the session of its agent |
 | Task (clipped) | Unfolds its whole text in place; a second click folds it. A hover shows it in a floating card |
-| Agent | Opens its session |
+| Agent | Opens its session. The list shows the last 12 agents; `+N earlier · show all` shows every one, and `show the last 12` folds them again |
 | `← Main session` | Shows the main session again. It appears under the stage chip, and in the reader, only while an agent's session is in view. The hotkey `m` presses it while the pane holds the keyboard |
 | Review (Verify), verify | Shows the last report of the review agent, else of `/opsx:verify`, in the reader |
 | PR, or MR on GitLab | Opens the pull request, or the merge request, in the browser (an archived change finds the one that merged it) |

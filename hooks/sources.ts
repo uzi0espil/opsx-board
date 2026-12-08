@@ -6,6 +6,7 @@ import type { ArtifactRow, BoardHints, DesignHints, DesignRun, DesignView, Snaps
 import { readPullRequest } from './hosts'
 import {
   classifyCommits,
+  countDone,
   isChangeName,
   parseCreated,
   parseDecisions,
@@ -510,6 +511,22 @@ async function collectTasks($: Engine, cwd: string, dir: string, schema: string)
   const texts = await Promise.all(files.map(file => readText($, `${dir}/${file}`)))
 
   return { groups: texts.flatMap(text => (text === undefined ? [] : parseTasks(text))) }
+}
+
+/**
+ * The tasks done and the tasks of an active change, as the board counts them: from the files
+ * its schema's `apply.tracks` names. Reads no CLI, so the picker can ask for every change.
+ */
+export async function changeProgress($: Engine, cwd: string, change: string): Promise<{ done: number; total: number }> {
+  const dir = `${cwd}/openspec/changes/${change}`
+  const meta = await readText($, `${dir}/.openspec.yaml`)
+  const schema = (meta === undefined ? undefined : schemaNameOf(meta)) ?? (await projectSchema($, cwd))
+  const { groups } = await collectTasks($, cwd, dir, schema)
+
+  return {
+    done: groups.reduce((sum, group) => sum + countDone(group), 0),
+    total: groups.reduce((sum, group) => sum + group.tasks.length, 0),
+  }
 }
 
 export type CollectOptions = {

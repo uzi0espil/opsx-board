@@ -5,11 +5,13 @@ import {
   changeFromBranch,
   changeOfPath,
   classifyCommits,
+  closestNames,
   completeNames,
   completingCommand,
   countFindings,
   createdChanges,
   designFromArgs,
+  formatAge,
   hostKind,
   inferGroup,
   isChangeName,
@@ -233,6 +235,27 @@ describe('parse', () => {
     expect(completeNames(names, 'gallery', 8)).toEqual([])
     expect(completeNames(names, 'csv-import', 8)).toEqual([])
     expect(completeNames(names, 'e', 2)).toEqual(['add-csv-export', 'gallery'])
+  })
+
+  test('the changes a mistyped name may mean, and the age of a picker row', async () => {
+    const names = ['csv-export', 'csv-import', 'demo-change', 'gallery']
+    // Two letters swapped, a letter left out, a part of a name.
+    expect(closestNames(names, 'csv-exprot', 3)).toEqual(['csv-export'])
+    expect(closestNames(names, 'demo-chnage', 3)).toEqual(['demo-change'])
+    expect(closestNames(names, 'galery', 3)).toEqual(['gallery'])
+    expect(closestNames(names, 'CSV', 3)).toEqual(['csv-export', 'csv-import'])
+    // The closest first, then the order given; at most `max`.
+    expect(closestNames(['csv-exports', 'csv-export'], 'csv-exprt', 3)).toEqual(['csv-export', 'csv-exports'])
+    expect(closestNames(['a-1', 'a-2', 'a-3', 'a-4'], 'a', 3)).toEqual(['a-1', 'a-2', 'a-3'])
+    expect(closestNames(names, 'pdf-render', 3)).toEqual([])
+
+    const now = Date.UTC(2026, 11, 8, 12)
+    expect(formatAge(now - 30_000, now)).toBe('now')
+    expect(formatAge(now + 5000, now)).toBe('now')
+    expect(formatAge(now - 12 * 60_000, now)).toBe('12m ago')
+    expect(formatAge(now - 5 * 3_600_000, now)).toBe('5h ago')
+    expect(formatAge(now - 3 * 86_400_000, now)).toBe('3d ago')
+    expect(formatAge(Date.UTC(2026, 9, 1), now)).toBe('2026-10-01')
   })
 
   test('the host of a remote URL, and the kind its name tells', async () => {
