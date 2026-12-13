@@ -120,6 +120,19 @@ type World = {
   jiraSites: object[] | string
   /** Each `$.mcp.call`: the server, the tool, and the arguments. */
   mcpCalls: string[]
+  /** Each command with the folder it ran in, as `<folder>: <command>`. */
+  runsAt: string[]
+  /** What `openspec context --json` gives, by folder; a folder it lacks gets the answer of a CLI without the command. */
+  contexts: Record<string, object>
+  /**
+   * The main working tree of each worktree, by the worktree's top folder. A folder lies in the
+   * nearest worktree above it: `git worktree list` there names the main first, then the other
+   * worktrees of the same main, and `$.vcs.detect` answers it. A folder in none is in no
+   * repository.
+   */
+  worktreeMains: Record<string, string>
+  /** Where a path lands once its links are followed, by path; a path it lacks is no link. */
+  realPaths: Record<string, string>
 }
 
 /** A merge request as the GitLab API gives it. */
@@ -181,7 +194,16 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
     jira: JIRA_ISSUES,
     jiraSites: JIRA_SITES,
     mcpCalls: [],
+    runsAt: [],
+    contexts: {},
+    worktreeMains: {},
+    realPaths: {},
   }
+  // The top folder of the worktree that holds a folder: the nearest one above it.
+  const worktreeOf = (folder: string): string | undefined =>
+    Object.keys(state.worktreeMains)
+      .filter(top => folder === top || folder.startsWith(`${top}/`))
+      .sort((a, b) => b.length - a.length)[0]
   const listDir = (path: string) => {
     const base = `${norm(path).replace(/\/$/, '')}/`
     const names = new Map<string, 'file' | 'dir'>()
@@ -254,11 +276,22 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
     return { value: undefined }
   })
   on('fs.exists', (_, e) => ({ value: state.files.has(norm(e.path)) || isDir(e.path) }))
-  on('fs.stat', (_, e) =>
-    state.files.has(norm(e.path)) || isDir(e.path)
-      ? { value: { kind: isDir(e.path) ? ('dir' as const) : ('file' as const), size: 1, mtimeMs: (state.files.get(norm(e.path)) ?? '').length, isLink: false } }
-      : { deny: `ENOENT ${e.path}` },
-  )
+  on('fs.stat', (_, e) => {
+    const real = e.resolve ? { realPath: state.realPaths[norm(e.path)] ?? norm(e.path) } : {}
+    const isLinked = norm(e.path) in state.realPaths || Object.values(state.realPaths).includes(norm(e.path))
+
+    return state.files.has(norm(e.path)) || isDir(e.path) || isLinked
+      ? { value: { kind: isDir(e.path) ? ('dir' as const) : ('file' as const), size: 1, mtimeMs: (state.files.get(norm(e.path)) ?? '').length, isLink: false, ...real } }
+      : { deny: `ENOENT ${e.path}` }
+  })
+  on('vcs.detect', (_, e) => {
+    const top = worktreeOf(norm(e.path))
+    const main = top === undefined ? undefined : state.worktreeMains[top]
+
+    return top === undefined || main === undefined
+      ? null
+      : { vcs: 'git', root: top, mainRoot: main, revision: null, branch: null, defaultBranch: null, remote: null }
+  })
   on('fs.list', (_, e) => (isDir(e.path) ? { value: listDir(e.path) } : { deny: `ENOENT ${e.path}` }))
   on('tool.list', () => ({ value: state.mcpTools.map(name => ({ name, description: '', mcp: true })) }))
   // The permission rules of the person, for the Atlassian tools only.
@@ -285,7 +318,9 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
   })
   on('process.run', (_, e) => {
     const command = e.argv.join(' ')
+    const folder = norm(e.init?.cwd ?? CWD)
     state.runs.push(command)
+    state.runsAt.push(`${folder}: ${command}`)
     const ran = (stdout: string, exitCode = 0, stderr = '') => ({
       value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
     })
@@ -359,6 +394,32 @@ function world(on: On, files: Record<string, string>, branch = 'worktree-demo-ch
       const fields = (issue[2] ?? '').split(',')
 
       return ran(JSON.stringify(Object.fromEntries(Object.entries(found).filter(([key]) => fields.includes(key)))))
+    }
+    // Before OpenSpec 1.14 the CLI has no `context` command.
+    if (command === 'openspec context --json') {
+      const context = state.contexts[folder]
+
+      return context === undefined ? ran('', 1, "error: unknown command 'context'") : ran(JSON.stringify(context), 'root' in context && context.root === null ? 1 : 0)
+    }
+    // As git prints it: relative to the folder in the main checkout, absolute in another worktree.
+    if (command === 'git rev-parse --git-common-dir') {
+      const top = worktreeOf(folder)
+      const main = top === undefined ? undefined : state.worktreeMains[top]
+      if (top === undefined || main === undefined) {
+        return ran('', 128, 'fatal: not a git repository')
+      }
+      const depth = folder === top ? 0 : folder.slice(top.length + 1).split('/').length
+
+      return ran(top === main ? `${'../'.repeat(depth)}.git\n` : `${main}/.git\n`)
+    }
+    if (command === 'git worktree list --porcelain') {
+      const top = worktreeOf(folder)
+      const main = top === undefined ? undefined : state.worktreeMains[top]
+      const others = Object.keys(state.worktreeMains).filter(other => other !== main && state.worktreeMains[other] === main)
+
+      return main === undefined
+        ? ran('', 128, 'fatal: not a git repository')
+        : ran([main, ...others].map(tree => `worktree ${tree}\nHEAD ${ARCHIVE_HASH}\nbranch refs/heads/main\n`).join('\n'))
     }
     const status = /^openspec status --change ([\w-]+) --json$/.exec(command)
     if (status) {
@@ -450,6 +511,13 @@ const typed = (command: string, args: string) => ({
   presentation: { isFullscreen: true, columns: 200 },
 })
 
+/**
+ * A tool call of the session, as the engine raises it. Typed by hand: checking an object literal
+ * against the input of every tool goes deeper than TypeScript allows.
+ */
+const callTool = ($: Parameters<TestBody>[0], input: { tool: string; [field: string]: unknown }): Promise<unknown> =>
+  ($.tool.call as unknown as (e: typeof input) => Promise<unknown>)(input)
+
 /** An Agent call of the main loop, as the engine raises its spawn. */
 const spawn = (subagentType: string, description: string, prompt: string) => ({
   tool_use_id: `toolu-${subagentType}`,
@@ -528,7 +596,7 @@ describe('opsx-board', () => {
       spawn('general-purpose', 'Implement group 2', 'Implement task group 2 of demo-change: the CSV writer in `export-service`.'),
     )
     expect(spawnedPrompt).toContain('mcp__opsx-board__progress')
-    await $.tool.call({ tool: 'mcp__opsx-board__progress', group: '2', task: '2.2', state: 'start', agentId: 'agent-2' })
+    await callTool($, { tool: 'mcp__opsx-board__progress', group: '2', task: '2.2', state: 'start', agentId: 'agent-2' })
     await clock.advance(1000)
 
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -878,7 +946,7 @@ describe('opsx-board', () => {
     // and Next shows once the turn of the command ends.
     await clock.advance(6000)
     await $.command.run(typed('opsx:apply', 'demo-change'))
-    await $.tool.call({ tool: 'Bash', command: 'openspec validate demo-change --strict' })
+    await callTool($, { tool: 'Bash', command: 'openspec validate demo-change --strict' })
     await clock.advance(300)
     expect(await ui.find({ key: 'next' })).toBeUndefined()
     await endTurn('t-v')
@@ -1327,18 +1395,18 @@ describe('opsx-board', () => {
     expect(await ui.find({ key: 'pick:other-change' })).toBeDefined()
 
     // A file the session writes in a change binds the session that has no change yet.
-    await $.tool.call({ tool: 'Write', file_path: `${CWD}/openspec/changes/other-change/design.md`, content: '## Context\n' })
+    await callTool($, { tool: 'Write', file_path: `${CWD}/openspec/changes/other-change/design.md`, content: '## Context\n' })
     await clock.advance(300)
     expect(await header()).toBe('other-change')
     // A file in another change moves no binding.
-    await $.tool.call({ tool: 'Write', file_path: `${CWD}/openspec/changes/demo-change/design.md`, content: '## Context\n' })
+    await callTool($, { tool: 'Write', file_path: `${CWD}/openspec/changes/demo-change/design.md`, content: '## Context\n' })
     await clock.advance(300)
     expect(await header()).toBe('other-change')
 
     // `/opsx:propose` with a sentence names no change: the change its run creates binds.
     await $.command.run(typed('opsx:propose', 'Task 86abc: read and disable the labels'))
     state.files.set(`${CWD}/openspec/changes/label-read-86abc/.openspec.yaml`, 'schema: spec-driven\n')
-    await $.tool.call({ tool: 'Bash', command: 'openspec new change "label-read-86abc" 2>&1; openspec status --change "label-read-86abc" --json' })
+    await callTool($, { tool: 'Bash', command: 'openspec new change "label-read-86abc" 2>&1; openspec status --change "label-read-86abc" --json' })
     await clock.advance(300)
     expect(await header()).toBe('label-read-86abc')
 
@@ -1346,7 +1414,7 @@ describe('opsx-board', () => {
     await $.command.run(typed('opsx-board', 'demo-change'))
     await clock.advance(300)
     state.files.set(`${CWD}/openspec/changes/next-change/.openspec.yaml`, 'schema: spec-driven\n')
-    await $.tool.call({ tool: 'Bash', command: 'openspec new change next-change' })
+    await callTool($, { tool: 'Bash', command: 'openspec new change next-change' })
     await clock.advance(300)
     expect(await header()).toBe('demo-change')
     await ui.unmount()
@@ -1829,7 +1897,7 @@ describe('opsx-board and the host of the pull request', () => {
 
     // `glab mr create` opens it, and the board reads it at once.
     state.mrs = JSON.stringify([mergeRequest(12, 'opened')])
-    await $.tool.call({ tool: 'Bash', command: 'glab mr create --fill --yes' })
+    await callTool($, { tool: 'Bash', command: 'glab mr create --fill --yes' })
     await clock.advance(300)
     expect(state.runs).toContain('glab api projects/:id/merge_requests?source_branch=host-change&order_by=created_at&sort=desc&per_page=1')
     expect(state.toasts).toContain('Merge request !12 open')
@@ -2543,6 +2611,438 @@ describe('opsx-board with Jira issues', () => {
     await clock.advance(300)
     expect(await warning()).toBe('⚠  Jira: connect the Atlassian connector to show the issue states, or name the site in board.yaml to link them')
     expect((await ui.find({ key: 'plan:OPS-7' }))?.text).toBe('[?] OPS-7  Rotate the payment keys')
+    await ui.unmount()
+  })
+})
+
+describe('opsx-board across repositories', () => {
+  // A store: a repository of planning that OpenSpec knows by its id, apart from the code.
+  const STORE = '/specs'
+  const SERVICE = '/svc'
+  const HOME = '/home/me/.claude/opsx-board'
+  const storeContext = (source: string) => ({ root: { path: STORE, source, store_id: 'shop-specs', role: 'openspec_root' }, members: [], status: [] })
+  const turn = { answer: 'ok', durationMs: 1, isAborted: false, usage: { ...USAGE, model: 'm' }, reason: 'answer' as const }
+  const STORE_WORKTREE = `${STORE}/.claude/worktrees/demo-change`
+
+  test('an OpenSpec without the context command: the board reads the session folder, as before', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const state = world(on, DEMO_FILES)
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    expect(state.runsAt).toContain(`${CWD}: openspec context --json`)
+    expect(state.runsAt).toContain(`${CWD}: openspec status --change demo-change --json`)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^demo-change$/ }))?.text).toBe('demo-change')
+    expect(await ui.find({ type: 'Text', text: /^openspec:/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('a session in a code repository follows the store that OpenSpec resolves for it', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const state = world(on, { ...rooted(DEMO_FILES, STORE), [`${SERVICE}/openspec/config.yaml`]: 'store: shop-specs\n' })
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = storeContext('declared')
+    state.worktreeMains[STORE] = STORE
+    on('turn.complete', () => ({ text: '' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^demo-change$/ }))?.text).toBe('demo-change')
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe('openspec: store shop-specs · /specs')
+    // The CLI runs in the store, where the change and its schema live.
+    expect(state.runsAt).toContain(`${STORE}: openspec status --change demo-change --json`)
+    expect(state.runsAt).toContain(`${STORE}: openspec schema which gated-spec-driven --json`)
+    await ui.press({ key: 'fold:propose' })
+    await ui.press({ key: 'artifact:proposal' })
+    expect((await ui.find({ type: 'Text', text: /proposal\.md$/ }))?.text).toContain(`${STORE}/openspec/changes/demo-change/proposal.md`)
+    await ui.press({ key: 'back' })
+
+    // The session's tokens join the ledgers of the store's project, which every session of the change shares.
+    await $.turn.complete({ ...turn, turnId: 't-1' })
+    await clock.advance(6000)
+    expect(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`)).toBeDefined()
+    expect([...state.writes.keys()].some(path => path.startsWith(projectLedgers(HOME, SERVICE)))).toBe(false)
+    await ui.unmount()
+  })
+
+  test('a session in a subfolder reads the OpenSpec root of its repository, with its ledgers', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const AGENT = `${CWD}/.claude/worktrees/agent-2`
+    const state = world(on, { ...DEMO_FILES, ...rooted(DEMO_FILES, AGENT), [`${AGENT}/openspec/changes/demo-change/tasks.md`]: TASKS_MD.replace(/- \[x\]/g, '- [ ]') })
+    const app = `${CWD}/packages/app`
+    state.contexts[app] = { root: { path: CWD, source: 'nearest', role: 'openspec_root' }, members: [], status: [] }
+    state.worktreeMains[CWD] = CWD
+    state.worktreeMains[AGENT] = CWD
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.call', { tool: 'Read' }, () => ({ result: '' }))
+    await $.session.start({ cwd: app, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^demo-change$/ }))?.text).toBe('demo-change')
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe(`openspec: ${CWD}`)
+    // An agent's worktree of the same repository is none the board follows by a read.
+    await callTool($, { tool: 'Read', file_path: `${AGENT}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(1000)
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe(`openspec: ${CWD}`)
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    await $.turn.complete({ ...turn, turnId: 't-1' })
+    await clock.advance(6000)
+    expect(state.writes.get(`${LEDGERS}/demo-change/sess-1.json`)).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('where OpenSpec resolves no root, the pane says why, and a store set up later shows', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const state = world(on, {})
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = {
+      root: null,
+      members: [],
+      status: [
+        {
+          severity: 'error',
+          code: 'no_root_with_registered_stores',
+          message: 'No OpenSpec root found in the current directory or its ancestors. Registered stores: shop-specs.',
+          target: 'openspec.root',
+          fix: 'Rerun with --store <id> (registered: shop-specs) or run openspec init.',
+        },
+      ],
+    }
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^OpenSpec finds no root here/ }))?.text).toBe(
+      'OpenSpec finds no root here. No OpenSpec root found in the current directory or its ancestors. Registered stores: shop-specs. Rerun with --store <id> (registered: shop-specs) or run openspec init.',
+    )
+    expect(state.runs.some(run => run.startsWith('openspec status'))).toBe(false)
+
+    // The person names the store in the repository's OpenSpec config: the next /opsx-board finds it.
+    for (const [path, text] of Object.entries(rooted(DEMO_FILES, STORE))) {
+      state.files.set(path, text)
+    }
+    state.contexts[SERVICE] = storeContext('declared')
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(1000)
+    expect((await ui.find({ type: 'Text', text: /^demo-change$/ }))?.text).toBe('demo-change')
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe('openspec: store shop-specs · /specs')
+    expect(await ui.find({ type: 'Text', text: /^OpenSpec finds no root here/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('the board reads the change where the session reads or writes it, such as a worktree of the store', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    // The store's checkout holds an older copy of the change; the store's worktree holds the one in work.
+    const older = { ...rooted(DEMO_FILES, STORE), [`${STORE}/openspec/changes/demo-change/tasks.md`]: TASKS_MD.replace(/- \[x\]/g, '- [ ]') }
+    const state = world(on, { ...older, ...rooted(DEMO_FILES, STORE_WORKTREE) })
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = storeContext('declared')
+    state.worktreeMains[STORE] = STORE
+    state.worktreeMains[STORE_WORKTREE] = STORE
+    let here = SERVICE
+    on('session.cwd', () => ({ value: here }))
+    on('tool.call', { tool: ['Read', 'Write'] }, () => ({ result: '' }))
+    on('turn.complete', () => ({ text: '' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const place = async () => (await ui.find({ type: 'Text', text: /^openspec:/ }))?.text
+    expect(await place()).toBe('openspec: store shop-specs · /specs')
+
+    // The session reads the tasks of the change in the store's worktree: the board reads them there.
+    await callTool($, { tool: 'Read', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(300)
+    expect(await place()).toBe(`openspec: ${STORE_WORKTREE}`)
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    expect(state.runsAt).toContain(`${STORE_WORKTREE}: openspec status --change demo-change --json`)
+    // Its tokens join the store's project, also from the store's worktree.
+    await $.turn.complete({ ...turn, turnId: 't-1' })
+    await clock.advance(6000)
+    expect(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`)).toBeDefined()
+
+    // The session moves to another worktree: where it worked counts no longer.
+    here = `${SERVICE}/.claude/worktrees/other`
+    state.contexts[here] = storeContext('declared')
+    await clock.advance(4500)
+    expect(await place()).toBe('openspec: store shop-specs · /specs')
+    // A file it writes in the store's worktree brings the board back there.
+    await callTool($, { tool: 'Write', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/design.md`, content: '# Design\n' })
+    await clock.advance(300)
+    expect(await place()).toBe(`openspec: ${STORE_WORKTREE}`)
+    await ui.unmount()
+  })
+
+  test('a file the session writes in a change of another folder binds the session that has none; a read binds none', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    // The store's checkout lacks the change: it lives on the branch of the store's worktree.
+    const checkout = rooted(Object.fromEntries(Object.entries(DEMO_FILES).filter(([path]) => !path.startsWith(`${CHANGE}/`))), STORE)
+    const state = world(on, { ...checkout, ...rooted(DEMO_FILES, STORE_WORKTREE) })
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = storeContext('declared')
+    state.worktreeMains[STORE] = STORE
+    state.worktreeMains[STORE_WORKTREE] = STORE
+    on('tool.call', { tool: ['Read', 'Write'] }, () => ({ result: '' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const header = async () => (await ui.find({ type: 'Text', text: /^[a-z0-9-]+$/ }))?.text
+    expect(await header()).toBeUndefined()
+    await callTool($, { tool: 'Read', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/proposal.md` })
+    await clock.advance(300)
+    expect(await header()).toBeUndefined()
+    await callTool($, { tool: 'Write', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/design.md`, content: '# Design\n' })
+    await clock.advance(300)
+    expect(await header()).toBe('demo-change')
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe(`openspec: ${STORE_WORKTREE}`)
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    await ui.unmount()
+  })
+
+  test('in a single repository the board reads the session folder: not a worktree of an agent, nor a clone', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const AGENT = `${CWD}/.claude/worktrees/agent-2`
+    const CLONE = '/tmp/review'
+    // The agent's copy of the tasks and the clone's: no task is done in either.
+    const undone = (root: string) => ({ ...rooted(DEMO_FILES, root), [`${root}/openspec/changes/demo-change/tasks.md`]: TASKS_MD.replace(/- \[x\]/g, '- [ ]') })
+    const state = world(on, { ...DEMO_FILES, ...undone(AGENT), ...undone(CLONE) })
+    state.worktreeMains[CWD] = CWD
+    state.worktreeMains[AGENT] = CWD
+    on('tool.call', { tool: ['Read', 'Edit'] }, () => ({ result: '' }))
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const place = async () => (await ui.find({ type: 'Text', text: /^openspec:/ }))?.text
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+
+    // A subagent ticks a task in its own worktree: the board keeps reading the session's folder.
+    await callTool($, { tool: 'Edit', agentId: 'agent-2', file_path: `${AGENT}/openspec/changes/demo-change/tasks.md`, old_string: 'a', new_string: 'b' })
+    await callTool($, { tool: 'Read', agentId: 'agent-2', file_path: `${AGENT}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(1000)
+    expect(await place()).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+
+    // The session reads a clone of another repository: no worktree of its own, so nothing moves,
+    // and nothing runs there.
+    await callTool($, { tool: 'Read', file_path: `${CLONE}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(1000)
+    expect(await place()).toBeUndefined()
+    expect(state.runsAt.filter(run => run.startsWith(`${CLONE}:`))).toEqual([])
+
+    // The session's own loop checks the agent's work: a worktree of the session's own repository,
+    // which the board follows only when the session moves there.
+    await callTool($, { tool: 'Read', file_path: `${AGENT}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(1000)
+    expect(await place()).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    await ui.unmount()
+  })
+
+  test('the default store binds no change by itself, and its project holds no tokens of a session without one', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const NOTES = '/notes'
+    const state = world(on, rooted(DEMO_FILES, STORE))
+    state.repoRoot = null
+    state.contexts[NOTES] = storeContext('global_default')
+    state.worktreeMains[STORE] = STORE
+    on('command.run', () => ({ text: '' }))
+    on('turn.complete', () => ({ text: '' }))
+    await $.session.start({ cwd: NOTES, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    // Offered, not bound.
+    expect((await ui.find({ type: 'Text', text: /^An active change/ }))?.text).toBe(
+      'An active change of the default OpenSpec store. Pick it if this session works on it.',
+    )
+    expect(await ui.find({ key: 'pick:demo-change' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Apply 4\/9/ })).toBeUndefined()
+    await $.turn.complete({ ...turn, turnId: 't-1' })
+    await clock.advance(6000)
+    expect([...state.writes.keys()].filter(path => path.startsWith(projectLedgers(HOME, STORE)))).toEqual([])
+
+    // A workflow command of the change binds it.
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await clock.advance(300)
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    expect(await ui.find({ key: 'pick:demo-change' })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe('openspec: store shop-specs · /specs')
+    await ui.unmount()
+  })
+
+  test('a store found once stays while the CLI gives no answer, such as on a timeout', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const state = world(on, rooted(DEMO_FILES, STORE))
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = storeContext('declared')
+    on('command.run', () => ({ text: '' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe('openspec: store shop-specs · /specs')
+    delete state.contexts[SERVICE]
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await clock.advance(1000)
+    expect(state.runsAt.filter(run => run === `${SERVICE}: openspec context --json`).length).toBe(2)
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe('openspec: store shop-specs · /specs')
+    expect((await ui.find({ type: 'Text', text: /^demo-change$/ }))?.text).toBe('demo-change')
+    await ui.unmount()
+  })
+
+  test('a folder reached through a link is the root that the CLI names by its real path', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const LINKED = '/home/me/dev/shop'
+    const state = world(on, rooted(DEMO_FILES, LINKED))
+    state.repoRoot = LINKED
+    state.realPaths[LINKED] = '/data/dev/shop'
+    state.contexts[LINKED] = { root: { path: '/data/dev/shop', source: 'nearest', role: 'openspec_root' }, members: [], status: [] }
+    on('turn.complete', () => ({ text: '' }))
+    await $.session.start({ cwd: LINKED, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^demo-change$/ }))?.text).toBe('demo-change')
+    expect(await ui.find({ type: 'Text', text: /^openspec:/ })).toBeUndefined()
+    expect(state.runsAt).toContain(`${LINKED}: openspec status --change demo-change --json`)
+    // The tokens stay in the project the session had before.
+    await $.turn.complete({ ...turn, turnId: 't-1' })
+    await clock.advance(6000)
+    expect(state.writes.get(`${projectLedgers(HOME, LINKED)}/demo-change/sess-1.json`)).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('a store in a folder of a larger repository: the board follows the same folder in a worktree, also through a link', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const PLANS = '/plans'
+    const SHOP = `${PLANS}/shop`
+    const WORKTREE = '/plans-csv'
+    const LINK = '/home/me/links/plans-csv'
+    const older = { ...rooted(DEMO_FILES, SHOP), [`${SHOP}/openspec/changes/demo-change/tasks.md`]: TASKS_MD.replace(/- \[x\]/g, '- [ ]') }
+    const state = world(on, { ...older, ...rooted(DEMO_FILES, `${WORKTREE}/shop`) })
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = { root: { path: SHOP, source: 'declared', store_id: 'shop-specs', role: 'openspec_root' }, members: [], status: [] }
+    state.worktreeMains[PLANS] = PLANS
+    state.worktreeMains[WORKTREE] = PLANS
+    state.realPaths[`${LINK}/shop`] = `${WORKTREE}/shop`
+    on('tool.call', { tool: 'Read' }, () => ({ result: '' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const place = async () => (await ui.find({ type: 'Text', text: /^openspec:/ }))?.text
+    expect(await place()).toBe(`openspec: store shop-specs · ${SHOP}`)
+    expect((await ui.find({ type: 'Text', text: /Apply 0\/9/ }))?.text).toBe(' ▶  Apply 0/9 ')
+
+    // The session reads the change through a link to the worktree: the board reads it, and runs
+    // the CLI, at the path it checked.
+    await callTool($, { tool: 'Read', file_path: `${LINK}/shop/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(300)
+    expect(await place()).toBe(`openspec: ${WORKTREE}/shop`)
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    expect(state.runsAt).toContain(`${WORKTREE}/shop: openspec status --change demo-change --json`)
+    expect(state.runsAt.filter(run => run.startsWith(`${LINK}`))).toEqual([])
+    await ui.unmount()
+  })
+
+  test('a read that the person refuses moves nothing', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const state = world(on, { ...rooted(DEMO_FILES, STORE), ...rooted(DEMO_FILES, STORE_WORKTREE) })
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = storeContext('declared')
+    state.worktreeMains[STORE] = STORE
+    state.worktreeMains[STORE_WORKTREE] = STORE
+    on('tool.call', { tool: 'Read' }, () => ({ deny: 'The person refused the read.' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await callTool($, { tool: 'Read', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(1000)
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe('openspec: store shop-specs · /specs')
+    expect(state.runsAt.filter(run => run.startsWith(`${STORE_WORKTREE}:`))).toEqual([])
+    await ui.unmount()
+  })
+
+  test('a service repository inside the folder of its store is a repository of its own', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const API = `${STORE}/services/api`
+    const state = world(on, { ...rooted(DEMO_FILES, STORE), ...rooted(DEMO_FILES, STORE_WORKTREE) })
+    state.repoRoot = API
+    state.contexts[API] = storeContext('declared')
+    state.worktreeMains[STORE] = STORE
+    state.worktreeMains[STORE_WORKTREE] = STORE
+    state.worktreeMains[API] = API
+    on('tool.call', { tool: 'Read' }, () => ({ result: '' }))
+    await $.session.start({ cwd: API, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await callTool($, { tool: 'Read', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(300)
+    expect((await ui.find({ type: 'Text', text: /^openspec:/ }))?.text).toBe(`openspec: ${STORE_WORKTREE}`)
+    await ui.unmount()
+  })
+
+  test('when the root moves, the folders where the session worked under the old one count no longer', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const OTHER = '/other'
+    const state = world(on, { ...rooted(DEMO_FILES, STORE), ...rooted(DEMO_FILES, STORE_WORKTREE), ...rooted(DEMO_FILES, OTHER) })
+    state.repoRoot = SERVICE
+    state.contexts[SERVICE] = storeContext('declared')
+    state.worktreeMains[STORE] = STORE
+    state.worktreeMains[STORE_WORKTREE] = STORE
+    on('command.run', () => ({ text: '' }))
+    on('tool.call', { tool: 'Read' }, () => ({ result: '' }))
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const place = async () => (await ui.find({ type: 'Text', text: /^openspec:/ }))?.text
+    await callTool($, { tool: 'Read', file_path: `${STORE_WORKTREE}/openspec/changes/demo-change/tasks.md` })
+    await clock.advance(300)
+    expect(await place()).toBe(`openspec: ${STORE_WORKTREE}`)
+    // The repository names another store.
+    state.contexts[SERVICE] = { root: { path: OTHER, source: 'declared', store_id: 'other-specs', role: 'openspec_root' }, members: [], status: [] }
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(1000)
+    expect(await place()).toBe(`openspec: store other-specs · ${OTHER}`)
+    await ui.unmount()
+  })
+
+  test('a root without changes offers none of the default store the session left', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    const NOTES = '/notes'
+    const state = world(on, rooted(DEMO_FILES, STORE))
+    state.repoRoot = null
+    state.contexts[NOTES] = storeContext('global_default')
+    on('command.run', () => ({ text: '' }))
+    on('tool.call', { tool: 'Bash' }, () => ({ result: '' }))
+    await $.session.start({ cwd: NOTES, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'pick:demo-change' })).toBeDefined()
+    // The session sets up OpenSpec in its own folder, which has no change yet.
+    state.files.set(`${NOTES}/openspec/config.yaml`, 'schema: spec-driven\n')
+    state.files.set(`${NOTES}/openspec/specs/.keep`, '')
+    state.contexts[NOTES] = { root: { path: NOTES, source: 'nearest', role: 'openspec_root' }, members: [], status: [] }
+    await callTool($, { tool: 'Bash', command: 'openspec init --tools claude' })
+    await clock.advance(1000)
+    expect(await ui.find({ key: 'pick:demo-change' })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^No OpenSpec change/ }))?.text).toContain('No OpenSpec change in this session yet.')
+    await ui.unmount()
+  })
+
+  test('a file written in the session folder spelled in another case binds its change, as before', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 22, 20) })
+    world(on, { ...DEMO_FILES, [`${CWD}/openspec/changes/other-change/proposal.md`]: '## Why\n' }, 'main')
+    on('tool.call', { tool: 'Write' }, () => ({ result: '' }))
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'pick:demo-change' })).toBeDefined()
+    await callTool($, { tool: 'Write', file_path: '/Repo/openspec/changes/demo-change/design.md', content: '# Design\n' })
+    await clock.advance(300)
+    expect((await ui.find({ type: 'Text', text: /Apply 4\/9/ }))?.text).toBe(' ▶  Apply 4/9 ')
+    expect(await ui.find({ type: 'Text', text: /^openspec:/ })).toBeUndefined()
     await ui.unmount()
   })
 })

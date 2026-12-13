@@ -224,9 +224,27 @@ export type PullRequest = { number: number; state: string; url: string; closes?:
  */
 export type PrHost = 'github' | 'gitlab' | 'none'
 
+/**
+ * The OpenSpec root of the session's folder, as `openspec context --json` resolves it:
+ * `nearest`, the nearest folder with `openspec/` (the session's folder, or one above it);
+ * `declared`, the store that `store:` of a config-only `openspec/config.yaml` names;
+ * `global_default`, OpenSpec's global `defaultStore`. `session`: the CLI resolves no root, or
+ * has no `context` command (before OpenSpec 1.14), so the board reads the session's folder.
+ * `problem`: why no root resolved, such as an unknown store, as OpenSpec words it.
+ */
+export type OpenSpecRoot = {
+  path: string
+  source: 'nearest' | 'declared' | 'global_default' | 'session'
+  storeId?: string
+  problem?: string
+}
+
 export type Snapshot = {
   change: string
-  /** The repository root the session reads (its working directory). */
+  /**
+   * The folder whose `openspec/` holds the change: the OpenSpec root of the session, or the
+   * folder where the session reads or writes the change, such as a worktree.
+   */
   root: string
   /** The change folder, active or archived; empty in design mode. */
   dir: string
@@ -382,6 +400,8 @@ declare module 'claude-code' {
       reader: ReaderDoc | null
       /** The hints of the bound change's schema, else of the project's default schema. */
       hints: BoardHints | null
+      /** The OpenSpec root of the session's folder, once resolved. */
+      root: OpenSpecRoot | null
     }
   }
 }
