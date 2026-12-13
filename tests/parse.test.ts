@@ -3,7 +3,8 @@ import { describe, expect, test } from 'claude-code/testing'
 import {
   changeFromArgs,
   changeFromBranch,
-  changeOfPath,
+  changeFolderOfPath,
+  isNetworkPath,
   classifyCommits,
   closestNames,
   completeNames,
@@ -28,6 +29,7 @@ import {
   tableCells,
 } from '../hooks/parse'
 import { planItems } from '../hooks/providers'
+import { ancestors, joinPath, rootOfContext, samePath } from '../hooks/roots'
 import { findMarker, itemBlock } from '../hooks/providers/file'
 import { readHints } from '../hooks/schema'
 import { wrapWords } from '../hooks/ui'
@@ -206,13 +208,67 @@ describe('parse', () => {
     expect(createdChanges("cd app && openspec new change 'csv-import' --schema spec-driven")).toEqual(['csv-import'])
     expect(createdChanges('openspec new change ../outside')).toEqual([])
     expect(createdChanges('openspec status --change csv-export --json')).toEqual([])
-    expect(changeOfPath('C:\\repo\\openspec\\changes\\csv-export\\proposal.md')).toBe('csv-export')
-    expect(changeOfPath('/repo/openspec/changes/csv-export/specs/csv/spec.md')).toBe('csv-export')
-    expect(changeOfPath('/repo/openspec/changes/archive/2026-10-01-csv-export/tasks.md')).toBeUndefined()
-    expect(changeOfPath('/repo/openspec/specs/csv/spec.md')).toBeUndefined()
+    expect(changeFolderOfPath('C:\\repo\\openspec\\changes\\csv-export\\proposal.md')).toEqual({ root: 'C:/repo', change: 'csv-export' })
+    expect(changeFolderOfPath('/repo/openspec/changes/csv-export/specs/csv/spec.md')).toEqual({ root: '/repo', change: 'csv-export' })
+    // A worktree of another repository, such as a store of planning.
+    expect(changeFolderOfPath('/specs/.claude/worktrees/csv/openspec/changes/csv-export/tasks.md')).toEqual({
+      root: '/specs/.claude/worktrees/csv',
+      change: 'csv-export',
+    })
+    expect(changeFolderOfPath('/repo/openspec/changes/archive/2026-10-01-csv-export/tasks.md')).toBeUndefined()
+    expect(changeFolderOfPath('/repo/openspec/specs/csv/spec.md')).toBeUndefined()
+    expect(changeFolderOfPath('openspec/changes/csv-export/tasks.md')).toBeUndefined()
+    expect(changeFolderOfPath('/repo/openspec/changes/x&calc/tasks.md')).toBeUndefined()
     expect(matchChanges(['csv-export', 'csv-import-86abc', 'gallery'], ' CSV 86abc ')).toEqual(['csv-import-86abc'])
     expect(matchChanges(['csv-export', 'gallery'], '')).toEqual(['csv-export', 'gallery'])
     expect(matchChanges(['csv-export', 'gallery'], 'pdf')).toEqual([])
+  })
+
+  test('the OpenSpec root that the CLI resolves, and paths compared as the host and the CLI write them', async () => {
+    const root = (path: string, source: string, storeId?: string) => ({
+      root: { path, source, ...(storeId === undefined ? {} : { store_id: storeId }), role: 'openspec_root' },
+      members: [],
+      status: [],
+    })
+    // A store: the path as OpenSpec writes it, with forward slashes.
+    expect(rootOfContext(root('C:\\dev\\specs', 'declared', 'shop-specs'), 'C:\\dev\\svc')).toEqual({
+      path: 'C:/dev/specs',
+      source: 'declared',
+      storeId: 'shop-specs',
+    })
+    expect(rootOfContext(root('/dev/specs', 'global_default', 'shop-specs'), '/dev/svc')?.source).toBe('global_default')
+    // The session's own folder keeps the host's spelling, whatever the case of its drive.
+    expect(rootOfContext(root('e:\\dev\\repo', 'nearest'), 'E:\\dev\\repo')).toEqual({ path: 'E:\\dev\\repo', source: 'nearest' })
+    expect(rootOfContext(root('/dev/repo', 'implicit'), '/dev/repo/app')).toEqual({ path: '/dev/repo', source: 'nearest' })
+    // A root above the session's folder keeps the host's spelling too.
+    expect(rootOfContext(root('e:/dev/repo', 'nearest'), 'E:\\dev\\repo\\app')).toEqual({ path: 'E:\\dev\\repo', source: 'nearest' })
+    // No root at all: the session's folder, with nothing to say.
+    const none = { root: null, members: [], status: [{ severity: 'error', code: 'no_openspec_root', message: 'No OpenSpec root found from the current directory.' }] }
+    expect(rootOfContext(none, '/dev/svc')).toEqual({ path: '/dev/svc', source: 'session' })
+    // No answer, from a CLI without the command or one that failed: none, so the board keeps what it knows.
+    expect(rootOfContext(undefined, '/dev/svc')).toBeUndefined()
+    expect(rootOfContext({ error: 'unknown command' }, '/dev/svc')).toBeUndefined()
+    // A store that does not resolve: OpenSpec's words, and its fix.
+    const unknown = {
+      root: null,
+      members: [],
+      status: [{ severity: 'error', code: 'unknown_store', message: "Unknown store 'shop'.", fix: 'Pass a registered store id.' }],
+    }
+    expect(rootOfContext(unknown, '/dev/svc')).toEqual({ path: '/dev/svc', source: 'session', problem: "Unknown store 'shop'. Pass a registered store id." })
+    expect(samePath('E:\\Dev\\Repo\\', 'e:/dev/repo')).toBe(true)
+    expect(samePath('/dev/Repo', '/dev/repo')).toBe(false)
+    expect(samePath(undefined, '/dev/repo')).toBe(false)
+    expect(ancestors('C:\\dev\\repo\\app')).toEqual(['C:\\dev\\repo\\app', 'C:\\dev\\repo', 'C:\\dev'])
+    expect(ancestors('/dev/repo/')).toEqual(['/dev/repo', '/dev'])
+    // A relative answer of git, joined to the folder it ran in.
+    expect(joinPath('/dev/repo/packages/app', '../../.git')).toBe('/dev/repo/.git')
+    expect(joinPath('E:\\dev\\repo', '.git')).toBe('E:/dev/repo/.git')
+    expect(joinPath('E:\\dev', '../../.git')).toBe('E:/.git')
+    expect(joinPath('/repo', './.git')).toBe('/repo/.git')
+    expect(isNetworkPath('\\\\nas\\dev\\shop')).toBe(true)
+    expect(isNetworkPath('//nas/dev/shop')).toBe(true)
+    expect(isNetworkPath('/dev/shop')).toBe(false)
+    expect(isNetworkPath('C:\\dev\\shop')).toBe(false)
   })
 
   test('the first argument of a command that takes a change, and the names that complete it', async () => {

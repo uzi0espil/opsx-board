@@ -299,11 +299,18 @@ export const isChangeName = (name: string): boolean => NAME.test(name)
 export const createdChanges = (command: string): string[] =>
   [...command.matchAll(/\bopenspec\s+new\s+change\s+["']?([^\s"';&|]+)/g)].map(match => match[1] ?? '').filter(isChangeName)
 
-/** The active change a file path lies in: `openspec/changes/<name>/...`, never the archive. */
-export const changeOfPath = (path: string): string | undefined => {
-  const name = /(?:^|\/)openspec\/changes\/([^/]+)\//.exec(path.replace(/\\/g, '/'))?.[1]
+/** Whether a path names a network folder, `\\server\share\...` or `//server/share/...`. */
+export const isNetworkPath = (path: string): boolean => /^[\\/]{2}[^\\/]/.test(path)
 
-  return name !== undefined && name !== 'archive' && isChangeName(name) ? name : undefined
+/**
+ * The active change an absolute file path lies in, and the folder whose `openspec/` holds it:
+ * `<root>/openspec/changes/<name>/...`, never the archive. A relative path gives none.
+ */
+export const changeFolderOfPath = (path: string): { root: string; change: string } | undefined => {
+  const found = /^((?:[A-Za-z]:)?\/.*?)\/openspec\/changes\/([^/]+)\//.exec(path.replace(/\\/g, '/'))
+  const [, root, change] = found ?? []
+
+  return root === undefined || change === undefined || change === 'archive' || !isChangeName(change) ? undefined : { root, change }
 }
 
 /**

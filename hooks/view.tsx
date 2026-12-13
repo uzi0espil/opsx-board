@@ -35,6 +35,10 @@ export type PaneData = {
   expanded: Flags
   hints: BoardHints | null
   now: number
+  /** Where the board reads OpenSpec, when that is not the session's folder, such as a store. */
+  openspecAt?: string
+  /** Why OpenSpec resolves no root for the session's folder, such as an unknown store. */
+  rootProblem?: string
 }
 
 export type PaneActions = {
@@ -154,7 +158,7 @@ function picker($: Engine, e: RenderInput<'Pane'>, binding: Binding, actions: Pa
 
 export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, actions: PaneActions) {
   const { Box, Text, Button } = $.ui.resolve(e)
-  const { binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints, now } = data
+  const { binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints, now, openspecAt, rootProblem } = data
   const width = Math.max(30, e.props.bodyColumns)
   const body = width - INDENT - RIGHT_INSET
   const change = binding.change
@@ -285,16 +289,21 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
   if (!isBound || snap === null || change === undefined) {
     const hasPreChangeWork = isExploring(live) || exploreRunsOf(live, change).length > 0 || live.designRuns.length > 0
     const commands = ['/opsx:explore', ...(hints?.design?.command === undefined ? [] : [`/${hints.design.command}`]), '/opsx:propose']
+    // One change to pick comes only from the default store, which binds no change by itself.
     const message =
       binding.candidates.length > 1
         ? 'Several active changes here. Pick the one this session works on.'
-        : change !== undefined
+        : binding.candidates.length === 1
+          ? 'An active change of the default OpenSpec store. Pick it if this session works on it.'
+          : change !== undefined
           ? `Reading ${change}…`
           : isExploring(live)
             ? 'Explore mode: no change yet.'
             : live.designRuns.length > 0
               ? `${hints?.design?.label ?? 'Design'} mode: no change yet.`
-              : `No OpenSpec change in this session yet. Run ${commands.slice(0, -1).join(', ')}, or ${commands.at(-1)}.`
+              : rootProblem !== undefined
+                ? `OpenSpec finds no root here. ${rootProblem}`
+                : `No OpenSpec change in this session yet. Run ${commands.slice(0, -1).join(', ')}, or ${commands.at(-1)}.`
 
     return (
       <Box flexDirection="column">
@@ -305,10 +314,15 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
           <Text dimColor wrap="wrap">
             {message}
           </Text>
+          {openspecAt === undefined ? null : (
+            <Text dimColor wrap="truncate-start">
+              {openspecAt}
+            </Text>
+          )}
         </Box>
         {hasPreChangeWork && change === undefined ? rail : null}
         {change === undefined ? exploreSection : null}
-        {binding.candidates.length > 1 ? picker($, e, binding, actions, body, now) : null}
+        {binding.candidates.length > 0 ? picker($, e, binding, actions, body, now) : null}
         {draw(stageKind('design'))}
         {nextCard}
       </Box>
@@ -366,6 +380,11 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
             {mainButton}
           </Box>
         </Box>
+      )}
+      {openspecAt === undefined ? null : (
+        <Text dimColor wrap="truncate-start">
+          {openspecAt}
+        </Text>
       )}
       <Text dimColor wrap="truncate-end">
         {figuresLine}

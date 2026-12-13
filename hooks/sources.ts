@@ -8,6 +8,7 @@ import {
   classifyCommits,
   countDone,
   isChangeName,
+  isNetworkPath,
   parseCreated,
   parseDecisions,
   parseJson,
@@ -39,7 +40,7 @@ type DesignFiles = Omit<DesignView, 'statusText' | 'isNeedsDesign' | 'isInSessio
 
 let isWindowsHost: boolean | undefined
 let isMacHost: boolean | undefined
-// Per session: where each schema resolves from, and the hints read for it.
+// Per session: where each schema resolves from, by the folder asked from, and the hints read for it.
 const schemaDirs = new Map<string, string | null>()
 const hintsCache = new Map<string, { key: string; hints: BoardHints }>()
 
@@ -111,13 +112,34 @@ async function mtime($: Engine, path: string): Promise<string> {
  * character outside letters, digits, `-`, `_`, `.`, `:`, and `/` never reaches the shell.
  */
 export async function openspec($: Engine, args: readonly string[], cwd: string): Promise<unknown> {
+  const ran = await runOpenspec($, args, cwd)
+
+  return ran?.exitCode === 0 ? parseJson(ran.stdout) : undefined
+}
+
+/**
+ * The JSON the `openspec` CLI printed, whatever its exit code: in JSON mode a command that
+ * resolves no OpenSpec root prints why, and exits with 1.
+ */
+export async function openspecAnswer($: Engine, args: readonly string[], cwd: string): Promise<unknown> {
+  const ran = await runOpenspec($, args, cwd)
+
+  return ran === undefined ? undefined : parseJson(ran.stdout)
+}
+
+async function runOpenspec($: Engine, args: readonly string[], cwd: string) {
   if (args.some(arg => !/^[\w.:/-]+$/.test(arg))) {
     return undefined
   }
-  const argv = (await isWindows($)) ? ['cmd', '/c', 'openspec', ...args] : ['openspec', ...args]
-  const ran = await run($, argv, cwd, 30_000)
+  const isWin = await isWindows($)
+  // cmd.exe cannot start in a network folder (`\\server\share`): it starts in the Windows folder,
+  // where OpenSpec would read another root, such as the default store.
+  if (isWin && isNetworkPath(cwd)) {
+    return undefined
+  }
+  const argv = isWin ? ['cmd', '/c', 'openspec', ...args] : ['openspec', ...args]
 
-  return ran?.exitCode === 0 ? parseJson(ran.stdout) : undefined
+  return run($, argv, cwd, 30_000)
 }
 
 export async function currentBranch($: Engine, cwd: string): Promise<string | undefined> {
@@ -140,7 +162,9 @@ export async function schemaDir($: Engine, cwd: string, name: string): Promise<s
   if (!isSchemaName(name)) {
     return undefined
   }
-  const known = schemaDirs.get(name)
+  // A session may read more than one OpenSpec root, such as a store and a worktree of it.
+  const key = `${cwd}|${name}`
+  const known = schemaDirs.get(key)
   if (known !== undefined) {
     return known ?? undefined
   }
@@ -150,7 +174,7 @@ export async function schemaDir($: Engine, cwd: string, name: string): Promise<s
     const local = `${cwd}/openspec/schemas/${name}`
     dir = (await $.fs.exists(`${local}/schema.yaml`).catch(() => false)) ? local : undefined
   }
-  schemaDirs.set(name, dir ?? null)
+  schemaDirs.set(key, dir ?? null)
 
   return dir
 }
@@ -179,7 +203,7 @@ export async function loadHints($: Engine, cwd: string, schema: string): Promise
   const user = await userHintsPath($, schema)
   const dir = await schemaDir($, cwd, schema)
   const repo = dir === undefined ? undefined : `${dir}/board.yaml`
-  const key = `${user === undefined ? '-' : await mtime($, user)}|${repo === undefined ? '-' : await mtime($, repo)}`
+  const key = `${user === undefined ? '-' : await mtime($, user)}|${repo === undefined ? '-' : `${repo}:${await mtime($, repo)}`}`
   const cached = hintsCache.get(schema)
   if (cached?.key === key) {
     return cached.hints

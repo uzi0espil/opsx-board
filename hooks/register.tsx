@@ -13,6 +13,7 @@ import type {
   Flags,
   Live,
   MainUsage,
+  OpenSpecRoot,
   Others,
   Phase,
   PlanningItem,
@@ -43,8 +44,8 @@ import { findingsNote, isApplyRun, isDesigning, isExploring } from './stages/evi
 import { prWords } from './hosts'
 import {
   changeFromArgs,
+  changeFolderOfPath,
   changeFromBranch,
-  changeOfPath,
   closestNames,
   completeNames,
   completingCommand,
@@ -61,6 +62,7 @@ import {
   phaseOfCommand,
 } from './parse'
 import { openItem, planFiles, refreshPlan } from './providers'
+import { gitCommonDir, isInside, realPath, resolveRoot, sameFolderIn, samePath, worktreesOf } from './roots'
 import {
   archivedChanges,
   changeProgress,
@@ -95,6 +97,7 @@ const foldedAtom = atom({ plugin: 'opsx-board', key: 'folded' } as const, {} as 
 const expandedAtom = atom({ plugin: 'opsx-board', key: 'expanded' } as const, {} as Flags)
 const readerAtom = atom({ plugin: 'opsx-board', key: 'reader' } as const, null as ReaderDoc | null)
 const hintsAtom = atom({ plugin: 'opsx-board', key: 'hints' } as const, null as BoardHints | null)
+const rootAtom = atom({ plugin: 'opsx-board', key: 'root' } as const, null as OpenSpecRoot | null)
 
 const TITLE = 'OpenSpec board'
 const COMMAND = 'opsx-board'
@@ -117,8 +120,20 @@ const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell'] as co
 let isReportTool = false
 let cwd = ''
 let sessionId = ''
-// The ledger folder of the session's project, and the session folder it was found for.
-let ledger: { cwd: string; home: string; root: string; dir: string } | undefined
+// The ledger folder of the project, and the folder of the change it was found for.
+let ledger: { folder: string; home: string; root: string; dir: string } | undefined
+// The OpenSpec root of the session's folder, and that folder. Resolving runs the CLI, which takes
+// most of a second, so it runs once per folder, and again only on a sign that the root moved.
+let openspecRootOf: { cwd: string; root: Promise<OpenSpecRoot> } | undefined
+// Per change: the folder whose `openspec/` holds the copy that the session last read or wrote,
+// since it last changed folder, such as a worktree of the planning repository.
+const workRoots = new Map<string, string>()
+// What the board found each folder that holds a change to be, by the folder as the session's
+// tools spell it, since the session last changed folder.
+const workFolders: { spelled: string; kind: FolderKind; path: string }[] = []
+// Counts the moves of the OpenSpec root and of the session's folder: what a lookup found under an
+// earlier count is kept no longer.
+let rootGeneration = 0
 // The changes whose old, shared ledgers this session has already looked for.
 const claimedChanges = new Set<string>()
 let lastSignature = ''
@@ -156,8 +171,62 @@ async function sessionCwd($: Engine): Promise<string> {
 }
 
 /**
+ * The OpenSpec root of the session's folder, as the CLI resolves it: once per folder. Without an
+ * answer, from an older CLI or one that failed, the session's folder, as before OpenSpec knew
+ * stores.
+ */
+async function openspecRoot($: Engine): Promise<OpenSpecRoot> {
+  const here = await sessionCwd($)
+  if (openspecRootOf?.cwd !== here) {
+    const own = (): OpenSpecRoot => ({ path: here, source: 'session' })
+    const root = resolveRoot($, here).then(found => found ?? own(), own)
+    openspecRootOf = { cwd: here, root }
+    // Behind the caller, so a failure here, such as a session that ended, stays here.
+    void root.then(found => update($, rootAtom, () => found)).catch(() => undefined)
+  }
+
+  return openspecRootOf.root
+}
+
+/** The folder whose `openspec/` holds the session's changes: its OpenSpec root. */
+async function planningDir($: Engine): Promise<string> {
+  return (await openspecRoot($)).path
+}
+
+/**
+ * Asks the CLI for the root again, on a sign that it may have moved, such as a workflow command
+ * or a store setting, and refreshes the board when it did. Meanwhile, and when the CLI gives no
+ * answer, such as on a timeout, the board keeps the root it knows.
+ */
+async function checkRoot($: Engine): Promise<void> {
+  try {
+    const here = await sessionCwd($)
+    const known = openspecRootOf?.cwd === here ? await openspecRootOf.root : undefined
+    const fresh = await resolveRoot($, here).catch(() => undefined)
+    if (fresh === undefined || cwd !== here) {
+      return
+    }
+    openspecRootOf = { cwd: here, root: Promise.resolve(fresh) }
+    // The folders where the session worked count for the root they were found under.
+    if (known !== undefined && !samePath(known.path, fresh.path)) {
+      rootGeneration += 1
+      workRoots.clear()
+      workFolders.length = 0
+    }
+    await update($, rootAtom, () => fresh)
+    if (known === undefined || !samePath(known.path, fresh.path) || known.problem !== fresh.problem) {
+      void refresh($, { isForced: true, isGit: true, isPr: true })
+    }
+  } catch {
+    // It runs behind a command, so a failure, such as a session that ended, stays here.
+  }
+}
+
+/**
  * Follows the session into or out of a worktree, and says whether it moved. Only the board's
- * timer calls this: a timer reads the session's folder, a subagent's hook its own.
+ * timer calls this: a timer reads the session's folder, a subagent's hook its own. The new
+ * folder may have another OpenSpec root, and the folders where the session worked on its
+ * changes count no longer.
  */
 async function followCwd($: Engine): Promise<boolean> {
   const now = await $.session.cwd().catch(() => '')
@@ -165,6 +234,10 @@ async function followCwd($: Engine): Promise<boolean> {
     return false
   }
   cwd = now
+  openspecRootOf = undefined
+  rootGeneration += 1
+  workRoots.clear()
+  workFolders.length = 0
   lastSignature = ''
   lastGitAt = 0
   lastPrAt = 0
@@ -173,12 +246,97 @@ async function followCwd($: Engine): Promise<boolean> {
 }
 
 /**
- * The folder that holds the bound change: the session's, unless the session moved and only the
+ * What a folder whose `openspec/` holds a change is to the board:
+ * - `root`: the OpenSpec root.
+ * - `follow`: the root's folder in another worktree of the root's repository, when that is not
+ *   the session's repository, such as a worktree of a store made for the change. The board reads
+ *   the change there, at the path git gives, which it checked.
+ * - `own`: a folder of the session's own repository, such as a subagent's worktree. The board
+ *   follows the session into a worktree by its folder, so it reads none of these.
+ * - `other`: any other folder, such as a clone or a download that the session looks into. The
+ *   board runs nothing there; git runs only in the root, to list its worktrees.
+ */
+type FolderKind = 'root' | 'follow' | 'own' | 'other'
+
+async function folderOf($: Engine, folder: string): Promise<{ kind: FolderKind; path: string }> {
+  const generation = rootGeneration
+  const [root, here] = [await planningDir($), await sessionCwd($)]
+  // The root and the session's folder compare in any case, as the file systems of Windows and
+  // macOS do. That is safe: the board then reads at the root's own path, or the root's changes.
+  if (isInside(folder, root, true) && isInside(root, folder, true)) {
+    return { kind: 'root', path: root }
+  }
+  const known = workFolders.find(item => samePath(item.spelled, folder))
+  if (known !== undefined) {
+    return known
+  }
+  const isOwnRepository = await isSessionRepository($, root, here)
+  const trees = isOwnRepository ? [] : ((await worktreesOf($, root)) ?? [])
+  const real = await realPath($, folder)
+  const same = sameFolderIn(root, trees).find(path => samePath(path, folder) || samePath(path, real))
+  const found: { kind: FolderKind; path: string } =
+    same !== undefined
+      ? { kind: 'follow', path: same }
+      : isInside(folder, here, true)
+        ? { kind: 'own', path: folder }
+        : { kind: 'other', path: folder }
+  // The root or the session's folder moved meanwhile: what this lookup found counts no longer.
+  if (generation !== rootGeneration) {
+    return { kind: 'other', path: folder }
+  }
+  // A folder that is none of the board's may become a worktree later, or git may fail once.
+  if (found.kind !== 'other') {
+    workFolders.push({ spelled: folder, ...found })
+  }
+
+  return found
+}
+
+/**
+ * Whether the OpenSpec root lies in the session's own repository: the folder that git shares
+ * across the worktrees of a repository is the same for both. A repository inside another, such
+ * as a service cloned into the folder of its store, is another.
+ */
+async function isSessionRepository($: Engine, root: string, here: string): Promise<boolean> {
+  if (samePath(root, here)) {
+    return true
+  }
+  const [ofRoot, ofHere] = await Promise.all([gitCommonDir($, root), gitCommonDir($, here)])
+  if (ofRoot === undefined || ofHere === undefined) {
+    return false
+  }
+  // Git gives the path of the main checkout relative to the folder, and that of another
+  // worktree as it stored it: the same folder may come by two spellings.
+  return samePath(ofRoot, ofHere) || samePath(await realPath($, ofRoot), await realPath($, ofHere))
+}
+
+/**
+ * Notes the folder where the session read or wrote a file of a change, when the board reads the
+ * change there, and says whether that folder is new for the change.
+ */
+async function noteWorkRoot($: Engine, found: { root: string; change: string }): Promise<boolean> {
+  const generation = rootGeneration
+  const { kind, path } = await folderOf($, found.root)
+  if (generation !== rootGeneration || (kind !== 'root' && kind !== 'follow') || samePath(workRoots.get(found.change), path)) {
+    return false
+  }
+  workRoots.set(found.change, path)
+
+  return true
+}
+
+/**
+ * The folder that holds the bound change: the one where the session last read or wrote it,
+ * while that folder holds it; else the OpenSpec root, unless the session moved and only the
  * folder it left still holds the change, such as a worktree it kept.
  */
 async function changeRoot($: Engine, dir: string, change: string, previous: Snapshot | null): Promise<string> {
+  const worked = workRoots.get(change)
+  if (worked !== undefined && !samePath(worked, dir) && (await hasChange($, worked, change))) {
+    return worked
+  }
   const before = previous?.change === change ? previous.root : undefined
-  if (before === undefined || before === dir || (await hasChange($, dir, change))) {
+  if (before === undefined || samePath(before, dir) || (await hasChange($, dir, change))) {
     return dir
   }
 
@@ -200,7 +358,7 @@ async function currentHints($: Engine): Promise<BoardHints> {
   if (known !== null) {
     return known
   }
-  const dir = await sessionCwd($)
+  const dir = await planningDir($)
   const hints = await loadHints($, dir, await projectSchema($, dir))
   await update($, hintsAtom, current => current ?? hints)
 
@@ -383,7 +541,7 @@ async function completions($: Engine, text: string, start: number, token: string
   if (command === undefined) {
     return []
   }
-  const { active, archived } = await namesOf($, await sessionCwd($))
+  const { active, archived } = await namesOf($, await planningDir($))
   const changes = active.map(name => ({ name, description: 'active change' }))
   const rows =
     command === COMMAND
@@ -402,25 +560,49 @@ async function completions($: Engine, text: string, start: number, token: string
   ).map(name => ({ text: name, description: rows.find(row => row.name === name)?.description }))
 }
 
+/**
+ * The change that a branch names: the branch of the session's folder, then the branch of the
+ * OpenSpec root when that is another folder, such as a store of planning.
+ */
+async function changeOfBranches($: Engine, dir: string, changes: readonly string[]): Promise<string | undefined> {
+  const here = await sessionCwd($)
+  for (const folder of samePath(here, dir) ? [dir] : [here, dir]) {
+    const branch = await currentBranch($, folder)
+    const match = branch === undefined ? undefined : changeFromBranch(branch, changes)
+    if (match !== undefined) {
+      return match
+    }
+  }
+
+  return undefined
+}
+
 // The bindings that only a command, a pin, a pick, or the session's own work changes.
 const STICKY: readonly BindingSource[] = ['command', 'pinned', 'pick', 'created', 'written']
 
-async function resolveBinding($: Engine, dir: string): Promise<void> {
+/**
+ * Binds the change that the OpenSpec root makes plain: its only active change, else the one the
+ * branch names; else offers the active changes to pick. The global default store is the root of
+ * every folder without OpenSpec, so a session there binds a change of it only by its own work,
+ * such as a workflow command, and else is offered them.
+ */
+async function resolveBinding($: Engine, root: OpenSpecRoot): Promise<void> {
   const binding = await read($, bindingAtom)
   if (binding.source !== undefined && STICKY.includes(binding.source)) {
     return
   }
+  const dir = root.path
   const changes = await activeChanges($, dir)
-  const only = changes.length === 1 ? changes[0] : undefined
+  const isDefaultStore = root.source === 'global_default'
+  const only = changes.length === 1 && !isDefaultStore ? changes[0] : undefined
   if (only !== undefined) {
     if (binding.change !== only) {
       await bind($, only, 'list')
     }
     return
   }
-  if (changes.length > 1) {
-    const branch = await currentBranch($, dir)
-    const match = branch === undefined ? undefined : changeFromBranch(branch, changes)
+  if (changes.length > 1 || (isDefaultStore && changes.length === 1)) {
+    const match = isDefaultStore ? undefined : await changeOfBranches($, dir, changes)
     if (match !== undefined) {
       if (binding.change !== match) {
         await bind($, match, 'branch')
@@ -437,7 +619,11 @@ async function resolveBinding($: Engine, dir: string): Promise<void> {
       )
     }
   }
-  // No active change: a bound change stays, so an archived change still shows its end state.
+  // No active change: a bound change stays, so an archived change still shows its end state, and
+  // no change of a root the session left stays offered.
+  if (changes.length === 0 && binding.change === undefined && binding.candidates.length > 0) {
+    await update($, bindingAtom, b => (b.change !== undefined ? b : { ...b, candidates: [], candidateInfo: undefined }))
+  }
 }
 
 async function announce($: Engine, before: Snapshot | null, after: Snapshot): Promise<void> {
@@ -501,22 +687,53 @@ async function flushLedger($: Engine, isForced: boolean): Promise<void> {
 }
 
 /**
- * The ledger folder of the session's project. A project is its git repository, which every
- * worktree of it shares (`$.session.repo()` gives the main working tree's root), else the
- * session's folder. Found again when the session changes folder.
+ * The ledger folder of the project that holds the change: the folder of the bound change, else
+ * the session's own. A project is the repository of that folder, which every worktree of it
+ * shares, else the folder itself. So every session of a change shares its ledgers, also one
+ * that works in a code repository of a store. Found again when that folder changes; undefined
+ * while the repository of another folder is not known, so the tokens wait for the next flush.
  */
 async function projectLedger($: Engine): Promise<{ home: string; root: string; dir: string } | undefined> {
+  const [binding, snap] = await Promise.all([read($, bindingAtom), read($, snapshotAtom)])
   const here = await sessionCwd($)
-  if (ledger?.cwd === here) {
+  // A change just bound has no snapshot yet: its folder, as the snapshot will find it.
+  const folder =
+    binding.change === undefined
+      ? here
+      : snap?.change === binding.change
+        ? snap.root
+        : await changeRoot($, await planningDir($), binding.change, snap)
+  if (ledger !== undefined && samePath(ledger.folder, folder)) {
     return ledger
   }
   const home = await boardHome($)
   if (home === undefined) {
     return undefined
   }
-  const repo = await $.session.repo().catch(() => null)
-  const root = repo?.root || here
-  ledger = { cwd: here, home, root, dir: projectLedgers(home, root) }
+  let root: string
+  if (samePath(folder, here)) {
+    root = (await $.session.repo().catch(() => null))?.root || here
+  } else {
+    // What `$.session.repo()` reads for the session's folder, the engine's working copy, here
+    // for another: the main working tree's root, which every worktree of a repository shares.
+    const copy = await $.vcs.detect({ path: folder }).then(
+      found => found,
+      () => undefined,
+    )
+    if (copy === undefined) {
+      // The engine cannot tell, such as for files on another machine: git's main working tree,
+      // else the folder itself, found again at the next flush.
+      const main = (await worktreesOf($, folder))?.[0]
+      const guess = main ?? folder
+      if (main === undefined) {
+        return { home, root: guess, dir: projectLedgers(home, guess) }
+      }
+      root = main
+    } else {
+      root = copy === null ? folder : copy.mainRoot || copy.root
+    }
+  }
+  ledger = { folder, home, root, dir: projectLedgers(home, root) }
 
   return ledger
 }
@@ -569,9 +786,11 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
   }
   isRefreshing = true
   try {
-    const dir = await sessionCwd($)
+    // One root for the whole refresh, also when a check of the root ends meanwhile.
+    const openspecAt = await openspecRoot($)
+    const dir = openspecAt.path
     const now = await $.clock.now()
-    await resolveBinding($, dir)
+    await resolveBinding($, openspecAt)
     const [binding, live, previous, known] = await Promise.all([read($, bindingAtom), read($, liveAtom), read($, snapshotAtom), read($, hintsAtom)])
     const designViews = live.designRuns.map(run => run.view)
     if (binding.change === undefined) {
@@ -664,7 +883,7 @@ async function noteCommand($: Engine, name: string, args: string): Promise<void>
     // Explore takes a topic. Its argument binds only when it names an active change, which
     // explore then reads for context, as explore.md resolves it with `openspec status`.
     const named = changeFromArgs(args)
-    if (named !== undefined && (await activeChanges($, await sessionCwd($))).includes(named)) {
+    if (named !== undefined && (await activeChanges($, await planningDir($))).includes(named)) {
       await bind($, named, 'command')
     }
     const { change } = await read($, bindingAtom)
@@ -681,6 +900,9 @@ async function noteCommand($: Engine, name: string, args: string): Promise<void>
   await update($, liveAtom, live => (live.command?.at === now ? { ...live, command: { ...live.command, change: bound } } : live))
   await openPane($)
   $.clock.after(100, () => void refresh($, { isForced: true, isGit: true }))
+  // A workflow command is a moment to ask OpenSpec again where the root is: a store may have
+  // been set up since. It runs behind the refresh, which keeps the root it knows.
+  void checkRoot($)
 }
 
 async function startSession($: Engine, dir: string): Promise<void> {
@@ -711,7 +933,11 @@ async function startSession($: Engine, dir: string): Promise<void> {
     })
   }
   cwd = dir
-  // A new session finds its project, and looks for old ledgers, afresh.
+  // A new session finds its OpenSpec root and its project, and looks for old ledgers, afresh.
+  openspecRootOf = undefined
+  rootGeneration += 1
+  workRoots.clear()
+  workFolders.length = 0
   ledger = undefined
   claimedChanges.clear()
   changeNames = undefined
@@ -734,13 +960,20 @@ const orList = (names: readonly string[]): string =>
   names.length <= 2 ? names.join(' or ') : `${names.slice(0, -1).join(', ')}, or ${names.at(-1)}`
 
 /**
- * Why `/opsx-board <name>` pins nothing: no such change, active or archived, in the session's
- * folder. The answer names the changes the name may mean, else the active ones. The change the
- * pane shows always pins, also when it sits in a worktree the session left.
+ * Why `/opsx-board <name>` pins nothing: no such change, active or archived, in the OpenSpec
+ * root, also once OpenSpec resolved the root again, and none where the session worked on it.
+ * The answer names the changes the name may mean, else the active ones. The change the pane
+ * shows always pins, also when it sits in a worktree the session left.
  */
 async function missingChange($: Engine, name: string): Promise<string | undefined> {
-  const dir = await sessionCwd($)
-  if ((await read($, snapshotAtom))?.change === name || (await hasChange($, dir, name))) {
+  const holds = async (folder: string | undefined) => folder !== undefined && (await hasChange($, folder, name))
+  if ((await read($, snapshotAtom))?.change === name || (await holds(await planningDir($))) || (await holds(workRoots.get(name)))) {
+    return undefined
+  }
+  // A store may have been set up since the root was resolved.
+  await checkRoot($)
+  const dir = await planningDir($)
+  if (await holds(dir)) {
     return undefined
   }
   // Read afresh: the typeahead's names may be older than a change just created.
@@ -779,6 +1012,7 @@ async function runBoardCommand($: Engine, arg: string, isFullscreen: boolean): P
   await update($, bindingAtom, b => ({ ...b, dismissedFor: undefined }))
   const opened = await $.ui.open({ id: PANE, title: TITLE })
   $.clock.after(50, () => void refresh($, { isForced: true, isGit: true, isPr: true }))
+  void checkRoot($)
   const binding = await read($, bindingAtom)
 
   if (!opened.isPlaced) {
@@ -981,15 +1215,16 @@ async function noteAgentResult($: Engine, result: AgentResult, isError: boolean)
 
 /**
  * Binds the change that the session's own tool call created or wrote, when it is an active
- * change of the session's folder. A created change replaces any binding but a pin. A written
- * file binds only a session that has no change yet: a fix in another change moves no binding.
+ * change: of the OpenSpec root, or of the folder `dir` that a written file lies in. A created
+ * change replaces any binding but a pin. A written file binds only a session that has no change
+ * yet: a fix in another change moves no binding.
  */
-async function bindOwnChange($: Engine, names: readonly string[], source: 'created' | 'written'): Promise<boolean> {
+async function bindOwnChange($: Engine, names: readonly string[], source: 'created' | 'written', dir?: string): Promise<boolean> {
   const binding = await read($, bindingAtom)
   if (names.length === 0 || binding.source === 'pinned' || (source === 'written' && binding.change !== undefined)) {
     return false
   }
-  const active = await activeChanges($, await sessionCwd($))
+  const active = await activeChanges($, dir ?? (await planningDir($)))
   const name = [...names].reverse().find(item => active.includes(item))
   if (name === undefined || name === binding.change) {
     return false
@@ -998,12 +1233,18 @@ async function bindOwnChange($: Engine, names: readonly string[], source: 'creat
   return bind($, name, source)
 }
 
-async function noteToolUse($: Engine, input: { tool: string; command?: string; file_path?: string; notebook_path?: string }, isError: boolean): Promise<void> {
+type ToolUse = { tool: string; command?: string; file_path?: string; notebook_path?: string; agentId?: string }
+
+async function noteToolUse($: Engine, input: ToolUse, isError: boolean): Promise<void> {
   if (input.tool === 'Bash' || input.tool === 'PowerShell') {
     const command = input.command ?? ''
     if (/\bopenspec\s+validate\b.*--strict/.test(command)) {
       const at = await $.clock.now()
       await update($, liveAtom, live => ({ ...live, isValidateOk: !isError, validateAt: at }))
+    }
+    // A store set up, registered, or chosen as the default may move the OpenSpec root.
+    if (/\bopenspec\s+(store|config|init)\b/.test(command)) {
+      void checkRoot($)
     }
     // Bound before the refresh, which reads the binding first.
     const isBound = await bindOwnChange($, createdChanges(command), 'created')
@@ -1013,12 +1254,25 @@ async function noteToolUse($: Engine, input: { tool: string; command?: string; f
     return
   }
   const path = (input.file_path ?? input.notebook_path ?? '').replace(/\\/g, '/')
-  const written = isError ? undefined : changeOfPath(path)
-  if (written !== undefined && path.toLowerCase().startsWith(`${(await sessionCwd($)).replace(/\\/g, '/').toLowerCase()}/`)) {
-    if (await bindOwnChange($, [written], 'written')) {
+  const written = isError ? undefined : changeFolderOfPath(path)
+  if (written !== undefined) {
+    // Where the session works on a change is where its own loop writes, in a folder the board
+    // reads. A file of another folder of the session's repository, such as a subagent's
+    // worktree, binds only a change of the OpenSpec root. The refresh below finds the bound
+    // change in a new folder.
+    const isMain = input.agentId === undefined
+    if (isMain) {
+      await noteWorkRoot($, written)
+    }
+    const { kind, path: folder } = await folderOf($, written.root)
+    const dir = kind === 'other' ? undefined : isMain && kind !== 'own' ? folder : await planningDir($)
+    if (dir !== undefined && (await bindOwnChange($, [written.change], 'written', dir))) {
       void refresh($, { isForced: true, isGit: true })
       return
     }
+  }
+  if (/(^|\/)openspec\/config\.ya?ml$/.test(path)) {
+    void checkRoot($)
   }
   const hints = await read($, hintsAtom)
   // The files of the hints: the work-item files, and the design folders up to their id.
@@ -1029,6 +1283,19 @@ async function noteToolUse($: Engine, input: { tool: string; command?: string; f
   ]
   if (watched.some(part => part !== '' && path.includes(part))) {
     $.clock.after(300, () => void refresh($, {}))
+  }
+}
+
+/**
+ * A file the session read: one of a change tells the folder where the session works on that
+ * change, such as a worktree of the planning repository. The board reads the bound change there:
+ * a refresh finds it in its new folder.
+ */
+async function noteRead($: Engine, path: string | undefined, agentId: string | undefined): Promise<void> {
+  // The session's own loop: a subagent may read in a worktree of its own.
+  const found = path === undefined || agentId !== undefined ? undefined : changeFolderOfPath(path)
+  if (found !== undefined && (await noteWorkRoot($, found)) && (await read($, bindingAtom)).change === found.change) {
+    $.clock.after(100, () => void refresh($, {}))
   }
 }
 
@@ -1088,13 +1355,26 @@ function reseat($: Engine, e: RenderInput<'Pane'>): void {
   })
 }
 
+/**
+ * Where the board reads OpenSpec, when that is not the session's folder: a store of planning,
+ * the repository above a subfolder, or the worktree where the session works on the change.
+ */
+const openspecPlace = (folder: string | undefined, root: OpenSpecRoot | null, here: string): string | undefined => {
+  if (folder === undefined || folder === '' || samePath(folder, here)) {
+    return undefined
+  }
+  const store = root?.storeId !== undefined && samePath(folder, root.path) ? `store ${root.storeId} · ` : ''
+
+  return `openspec: ${store}${folder}`
+}
+
 async function drawPane($: Engine, e: RenderInput<'Pane'>) {
   reseat($, e)
   const doc = await read($, readerAtom)
   if (doc !== null) {
     return drawReader($, e, doc)
   }
-  const [binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints] = await Promise.all([
+  const [binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints, root] = await Promise.all([
     read($, bindingAtom),
     read($, snapshotAtom),
     read($, liveAtom),
@@ -1106,13 +1386,15 @@ async function drawPane($: Engine, e: RenderInput<'Pane'>) {
     read($, foldedAtom),
     read($, expandedAtom),
     read($, hintsAtom),
+    read($, rootAtom),
   ])
   const now = await $.clock.now()
+  const openspecAt = openspecPlace(snap !== null && snap.change === binding.change ? snap.root : root?.path, root, await sessionCwd($))
 
   return renderPane(
     $,
     e,
-    { binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints, now },
+    { binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints, now, openspecAt, rootProblem: root?.problem },
     {
       setFolded: async (key, isFolded) => {
         await update($, foldedAtom, map => ({ ...map, [key]: isFolded }))
@@ -1197,7 +1479,7 @@ async function refreshGit(
 async function showPlanning($: Engine, item: PlanningItem): Promise<void> {
   const snap = await read($, snapshotAtom)
   // The files of the folder that holds the change.
-  const dir = snap?.root || (await sessionCwd($))
+  const dir = snap?.root || (await planningDir($))
   const hints = await currentHints($)
   const opened = await openItem($, item, hints.plan, { cwd: dir, branch: snap?.branch, pr: snap?.pr, now: await $.clock.now() })
   if ('url' in opened) {
@@ -1356,9 +1638,23 @@ export const register: Register = (on, options) => {
     return ran
   })
 
+  // A read of a change's file tells where the session works on it.
+  on('tool.call', { tool: 'Read' }, async ($, e, next) => {
+    const ran = await next(e)
+    // A call refused, at the permission dialog or by a hook, read nothing.
+    if (ran.deny === undefined && ran.isError !== true) {
+      await noteRead($, (e as unknown as { file_path?: string }).file_path, e.agentId)
+    }
+
+    return ran
+  })
+
   on('tool.call', { tool: EDIT_TOOLS }, async ($, e, next) => {
     const ran = await next(e)
-    await noteToolUse($, e as unknown as { tool: string; command?: string; file_path?: string; notebook_path?: string }, ran.isError === true)
+    // A call refused, at the permission dialog or by a hook, changed nothing.
+    if (ran.deny === undefined) {
+      await noteToolUse($, e as unknown as ToolUse, ran.isError === true)
+    }
 
     return ran
   })

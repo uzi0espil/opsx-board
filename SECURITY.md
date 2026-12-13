@@ -12,15 +12,22 @@ Fixes go into the next release. Only the latest release gets fixes.
 
 The plugin runs inside the Claude Code session of the person who installs it. In that session it:
 
-- reads the files of the repository the session works in: the OpenSpec changes, the schema, a
-  `board.yaml`, and the files the `board.yaml` names;
+- reads the files of the OpenSpec root that `openspec context --json` resolves for the session:
+  the repository the session works in, or the OpenSpec store that the repository names. It reads
+  the OpenSpec changes, the schema, a `board.yaml`, and the files the `board.yaml` names. It
+  reads a change also in another worktree of the root's repository, when that is not the
+  session's own, where the session's own loop read or wrote a file of that change. It runs
+  `git worktree list` in the root to know those worktrees, uses the path that git gives, and
+  reads nothing in another folder, such as a clone or a download that the session looks into;
 - reads `~/.claude/opsx-board/schemas/<schema>/board.yaml`, the person's own copy;
 - writes token ledgers to `~/.claude/opsx-board/projects/<project>/ledgers/`, and reads the
   ledgers of the person's other sessions of the same project. It copies the person's ledgers
   from `~/.claude/opsx-board/ledgers/`, where versions up to 0.2.0 kept them, and leaves a
   `MOVED.txt` there;
-- runs `openspec`, `git`, `gh`, `glab`, and `clickup` in the session's working directory. On
-  Windows, `openspec` runs through `cmd /c`. Of the GitLab API, `glab api` makes GET requests
+- runs `openspec`, `git`, `gh`, `glab`, and `clickup` in the session's working directory, or in
+  the folder that holds the change: its OpenSpec root, or the worktree where the session works
+  on it. On Windows, `openspec` runs through `cmd /c`, and not in a network folder
+  (`\\server\share`), where `cmd` cannot start. Of the GitLab API, `glab api` makes GET requests
   only, and `clickup` runs `version` and `task view` only;
 - calls two read tools of the session's Atlassian MCP server, `getAccessibleAtlassianResources`
   and `getJiraIssue`, for a `board.yaml` with a `jira` ref, and only when the person's

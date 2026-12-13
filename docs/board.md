@@ -8,6 +8,7 @@ agent, labeled Review.
 
 - [Where the pane sits](#where-the-pane-sits)
 - [Which change the pane shows](#which-change-the-pane-shows)
+- [Where the board reads the change](#where-the-board-reads-the-change)
 - [Stages](#stages)
 - [Clicks](#clicks)
 - [The reader](#the-reader)
@@ -44,16 +45,18 @@ Each session follows its own change. These bind it:
 
 - The change that an `/opsx:*` command names, such as `/opsx:propose csv-export`. Also
   `/opsx-board <change>`, which pins the pane to the change until `/opsx-board auto`. It pins
-  only a change of the session's folder, active or archived. For another name it pins nothing
+  only a change of the session's OpenSpec root, active or archived, or one that the session read
+  or wrote in another folder. For another name it pins nothing
   and names the changes that the name may mean, such as `Did you mean csv-export?`, else the
   active changes.
 - The change that the session creates: an `openspec new change <name>` that it runs, as
   `/opsx:propose` and `/opsx:new` do. This binds also when the command named no change, such as
   a `/opsx:propose` that the model runs with a sentence. A pinned change stays.
-- Until one of those binds, the only active change in the folder, else the change that the
-  branch names.
-- While the session has no change yet, the first change that it writes a file in. A file
-  written in another change later moves nothing.
+- Until one of those binds, the only active change in the OpenSpec root, else the change that
+  the branch of the session's folder names, else the change that the branch of the root names.
+- While the session has no change yet, the first change that it writes a file in, also in
+  another folder, such as a worktree of a store. A file written in another change later moves
+  nothing.
 - The change picked in the pane.
 
 The pane lists the active changes to pick from, newest first. Each row shows the tasks of the
@@ -69,11 +72,60 @@ names that hold the word typed, in any case, those that start with it first. It 
 before the first letter of the name, and nothing after `/opsx:explore`, whose argument is mostly a
 topic.
 
-The board reads the folder that the session works in, and it follows the session into a worktree
-and out of it. A session can leave a worktree that still holds the bound change, for a folder
-without that change. Then the board keeps reading the change in the worktree. When the session
-leaves a worktree that it removed, the board reads the change in the new folder, also from the
-archive there.
+The board reads the OpenSpec root of the folder that the session works in, and it follows the
+session into a worktree and out of it. A session can leave a worktree that still holds the bound
+change, for a folder without that change. Then the board keeps reading the change in the
+worktree. When the session leaves a worktree that it removed, the board reads the change in the
+new folder, also from the archive there.
+
+## Where the board reads the change
+
+The board reads the changes in the OpenSpec root of the session's folder, as
+`openspec context --json` resolves it. OpenSpec 1.14 and later have this command. The root is:
+
+1. The nearest folder, the session's own or one above it, whose `openspec/` holds `specs/` or
+   `changes/`. A session in `packages/app` reads the `openspec/` of its repository.
+2. Else the store that the nearest `openspec/config.yaml` names with `store: <id>`. A store is a
+   folder that OpenSpec registers by an id. This fits a home repository that holds the changes,
+   specs, skills, and commands of a set of services, each in its own repository: the
+   repository of each service names the store in its `openspec/config.yaml`.
+3. Else the store that the global OpenSpec config names as `defaultStore`.
+
+With an older `openspec`, the board reads the session's folder, as before. When `openspec`
+gives no answer, such as on a timeout, the board keeps the root it found before.
+
+The default store is the root of every folder without OpenSpec. So there the board binds no
+change by itself, by the only active change or by the branch: it offers the store's active
+changes to pick, and binds one when a workflow command names it, or when the session creates
+or writes it.
+
+When the root is another folder than the session's, the pane shows where it reads, under the
+change: `openspec: store shop-specs · /dev/shop-specs` for a store, else `openspec: <folder>`.
+When OpenSpec finds no root, such as in a folder outside any repository while stores are
+registered, the pane says so in OpenSpec's words, with the fix that OpenSpec gives.
+
+The board asks OpenSpec again when a workflow command or `/opsx-board` runs, when the session
+runs `openspec store`, `openspec config`, or `openspec init`, and when it writes an
+`openspec/config.yaml`. A store set up during the session then shows without a restart.
+
+A change of a store can be in work in another worktree of the store's repository, such as one
+made for the change. When the session reads or writes a file of a change there,
+`<folder>/openspec/changes/<change>/...`, the board reads that change in that folder for as long
+as the folder holds it. These rules keep it to that case:
+
+- The folder stands where the root stands in its own worktree, such as `planning/` below the
+  top of each worktree, and `git worktree list`, run in the root, names that worktree. The
+  board reads nothing in a clone or a download that the session looks into, and runs nothing
+  there.
+- The root's repository is not the session's own, by git: a service repository cloned inside
+  the folder of its store is one of its own. In its own repository the board follows the
+  session into a worktree by its folder, so a read of a subagent's worktree moves nothing.
+- Only the session's own tool calls count, and only those that ran: a call that the person
+  refused counts not. A subagent may work in a worktree of its own.
+- When the session moves to another folder, or the root moves, those folders count no longer.
+
+The branch, the commits, and the pull request come from the repository of the folder that holds
+the change: the store, for a change in a store.
 
 ## Stages
 
@@ -225,10 +277,13 @@ change persist across sessions in
 `~/.claude/opsx-board/projects/<project>/ledgers/<change>/<session>.json`, one file per session.
 
 `<project>` is the name of the repository's folder and a hash of its path, such as
-`opsx-demo-3f2a1c9e`. Every worktree of a repository shares it, so a change keeps its totals in
-and out of a worktree. Outside a repository, the session's folder is the project. Two projects
-never share totals, also for changes of the same name, and `also active` in the header lists only
-the changes of the same project that other sessions worked on in the last 15 minutes.
+`opsx-demo-3f2a1c9e`. It is the repository that holds the bound change, so a session in the
+repository of a service that reads a store counts its tokens in the store's project, with the
+other sessions of the change. Before a change binds, it is the repository of the session's
+folder. Every worktree of a repository shares it, so a change keeps its totals in and out of a
+worktree. Outside a repository, the folder is the project. Two projects never share totals,
+also for changes of the same name, and `also active` in the header lists only the changes of the
+same project that other sessions worked on in the last 15 minutes.
 
 Up to 0.2.0, the ledgers sat in `~/.claude/opsx-board/ledgers/<change>/`, shared by every
 project. The first project that shows a change copies that change's old ledgers into its own
@@ -237,7 +292,8 @@ old folder can be deleted by hand once no session of an older version runs.
 
 ## What the board reads
 
-The plugin observes the workflow. It reads the `openspec` CLI JSON, the schema and its hints,
+The plugin observes the workflow. It reads the `openspec` CLI JSON, `openspec context` for the
+OpenSpec root, the schema and its hints,
 the change files, the files the hints name, git, `gh`, `glab`, and `clickup`, two read tools of
 the Atlassian MCP server for Jira issues, and the session's own agent and token events. It
 changes no workflow file.
