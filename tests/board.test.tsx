@@ -3406,6 +3406,12 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     expect(webReads()).toBe(reads)
     expect(svcReads()).toBeGreaterThan(before)
     expect(await ui.find({ key: 'pr:api' })).toBeUndefined()
+
+    // A merge request opened after the archive: the command reads it.
+    state.mrsAt[WEB] = mergeRequestOf(5, 'opened', 'main')
+    await callTool($, { tool: 'Bash', command: 'glab mr create --fill' })
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:web')).toBe('·  web   !5 open → main ↗')
     await ui.unmount()
   })
 
@@ -3427,8 +3433,10 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     await $.turn.complete({ ...turn, turnId: 't-1' })
     await clock.advance(6000)
     expect(JSON.parse(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`) ?? '{}').repos).toEqual([])
-    // Explore only reads the change.
+    // Explore only reads the change, also one it names; propose starts other work.
     await $.command.run(typed('opsx:explore', 'csv export'))
+    await $.command.run(typed('opsx:explore', 'demo-change'))
+    await $.command.run(typed('opsx:propose', 'add dark mode to the settings page'))
     await clock.advance(1000)
     expect(await ui.find({ key: 'pr:svc' })).toBeUndefined()
 

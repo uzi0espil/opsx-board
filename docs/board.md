@@ -279,11 +279,13 @@ branch of its own, the session took the change up, and one of these holds:
 - The session works in it: its folder is in that repository.
 - The session, or one of its subagents, writes a file in it with Edit, Write, or NotebookEdit.
 
-The session takes a change up when it pins or picks it, runs a workflow command for it (also one
-that names no change while it is bound; `/opsx:explore` only reads it), creates it, writes one of
-its files, or works on a branch that names it. A change that the pane shows only as the only
-active one, such as the one change of a store, takes none of the session's repositories until
-then: the session may work on something else.
+The session takes a change up when it pins or picks it, names it in a workflow command, creates
+it, writes one of its files, or works on a branch that names it. A command that names no change
+takes the bound one up when it carries that change on: continue, update, apply, verify, sync, or
+archive. `/opsx:explore` only reads a change, and propose, new, or a design command may start
+other work. A change that the pane shows only as the only active one, such as the one change of
+a store, takes none of the session's repositories until then: the session may work on something
+else.
 
 A branch of its own is any branch but the default branch that git knows for the repository
 (`main` or `master` while it knows none), and not a detached HEAD. The board finds a pull request
@@ -294,7 +296,8 @@ one of the session's folder: a subagent's worktree there adds no branch of its o
 A repository keeps the first branch of the change that has an open or merged pull request, in
 every session of the change: a later branch, such as an unrelated fix that a session moves on
 to, is none of the change's. A branch without a pull request, or with a closed one, gives way to
-the next one. An archived change takes no more repositories, and awaits no new pull request.
+the next one. An archived change takes no more repositories, and the board looks for a pull
+request it has none of only on a command such as `gh pr create` or `glab mr create`.
 
 The repository that holds the change counts as the others do. On its default branch without a
 pull request, such as a store whose changes go straight to `main`, it shows no row and needs none.

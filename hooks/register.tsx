@@ -414,7 +414,9 @@ async function commonDirOf($: Engine, top: string): Promise<string | undefined> 
  * repository.
  */
 async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
-  const { change, isTakenUp } = await read($, bindingAtom)
+  const { change, source, isTakenUp: flag } = await read($, bindingAtom)
+  // A binding from before the flag: one the session made itself.
+  const isTakenUp = flag ?? (source !== undefined && source !== 'list')
   if (change === undefined) {
     return false
   }
@@ -458,6 +460,9 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
 
   return true
 }
+
+/** The workflow commands that carry the bound change on, also when they name none. */
+const CARRYING_ON = ['opsx:continue', 'opsx:update', 'opsx:apply', 'opsx:verify', 'opsx:sync', 'opsx:archive']
 
 /**
  * Marks the bound change as taken up by the session, and says whether it was not before. The
@@ -554,8 +559,8 @@ async function readRepoPrs(
       if (before !== undefined && (state === 'MERGED' || (state === 'CLOSED' && !options.isAll))) {
         return { ...repo, host: before.host, pr: before.pr }
       }
-      // An archived change awaits no new pull request.
-      if (before !== undefined && before.pr === undefined && options.isArchived) {
+      // An archived change awaits no new pull request, but for a pull request command.
+      if (before !== undefined && before.pr === undefined && options.isArchived && !options.isAll) {
         return { ...repo, host: before.host }
       }
       const read = { ...repo, ...(await readBranchPullRequest($, repo.dir, repo.branch, before, options)) }
@@ -647,7 +652,7 @@ async function openPane($: Engine): Promise<void> {
  * Binds the session to a change, and moves the tokens spent before any change into it.
  * A name that is not kebab-case is refused: it would reach `cmd /c` and a ledger path.
  */
-async function bind($: Engine, change: string, source: BindingSource): Promise<boolean> {
+async function bind($: Engine, change: string, source: BindingSource, isTaking = source !== 'list'): Promise<boolean> {
   if (!isChangeName(change)) {
     return false
   }
@@ -655,7 +660,7 @@ async function bind($: Engine, change: string, source: BindingSource): Promise<b
     ...b,
     change,
     source,
-    isTakenUp: source !== 'list' || (b.change === change && b.isTakenUp === true),
+    isTakenUp: isTaking || (b.change === change && b.isTakenUp === true),
     candidates: [],
     candidateInfo: undefined,
     query: undefined,
@@ -1164,7 +1169,8 @@ async function noteCommand($: Engine, name: string, args: string): Promise<void>
     // explore then reads for context, as explore.md resolves it with `openspec status`.
     const named = changeFromArgs(args)
     if (named !== undefined && (await activeChanges($, await planningDir($))).includes(named)) {
-      await bind($, named, 'command')
+      // Explore only reads the change: the session does not take it up.
+      await bind($, named, 'command', false)
     }
     const { change } = await read($, bindingAtom)
     const run = { topic: args.trim(), at: now, change }
@@ -1175,10 +1181,11 @@ async function noteCommand($: Engine, name: string, args: string): Promise<void>
       await bind($, change, 'command')
     }
   }
-  // The command is for the change the session is bound to now, also when it named none: the
-  // session works on it. Explore only reads a change, for context.
+  // The command is for the change the session is bound to now, also when it named none. One
+  // that carries that change on takes it up; propose, new, and the design command may start
+  // other work, and explore only reads.
   const { change: bound } = await read($, bindingAtom)
-  if (bound !== undefined && name !== 'opsx:explore') {
+  if (bound !== undefined && CARRYING_ON.includes(name)) {
     await takeUp($, bound)
   }
   await update($, liveAtom, live => (live.command?.at === now ? { ...live, command: { ...live.command, change: bound } } : live))
