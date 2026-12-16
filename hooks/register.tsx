@@ -405,13 +405,14 @@ async function commonDirOf($: Engine, top: string): Promise<string | undefined> 
  * repository of a store's change, and says whether the change's list changed. It counts when it
  * is another repository than the one that holds the change, and on a branch of its own. The
  * session's own repository counts with the branch of the session's folder, so a subagent's
- * worktree of it adds no branch of its own. A repository whose branch has a pull request keeps
- * that branch: work on another branch later, such as an unrelated fix, is none of the change's.
- * An archived change takes no repository.
+ * worktree of it adds no branch of its own. A repository whose branch has an open or merged pull
+ * request keeps that branch: work on another branch later, such as an unrelated fix, is none of
+ * the change's. Only a change the session took up counts: one it binds only as the store's only
+ * active change may be none of its work. An archived change takes no repository.
  */
 async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
-  const change = (await read($, bindingAtom)).change
-  if (change === undefined) {
+  const { change, source } = await read($, bindingAtom)
+  if (change === undefined || source === 'list') {
     return false
   }
   const generation = rootGeneration
@@ -432,7 +433,7 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
   const snap = await read($, snapshotAtom)
   const shown = snap?.change === change ? snap : undefined
   const withPr = shown?.repoPrs?.find(item => samePath(item.repo, at.repo))
-  if (shown?.archivedAs !== undefined || (withPr?.pr !== undefined && withPr.branch !== branch)) {
+  if (shown?.archivedAs !== undefined || (withPr !== undefined && hasOpenOrMerged(withPr) && withPr.branch !== branch)) {
     return false
   }
   const listed = (await read($, reposAtom))[change] ?? []
@@ -458,7 +459,7 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
  */
 async function reposOfChange($: Engine, change: string, dir: string): Promise<WorkRepo[]> {
   const [own, others] = await Promise.all([read($, reposAtom), read($, othersAtom)])
-  const mine = own[change] ?? []
+  const mine = await withPrFlags($, change, own[change] ?? [])
   const theirs = others.change === change ? (others.repos ?? []) : []
   if (mine.length === 0 && theirs.length === 0) {
     return []
@@ -484,6 +485,21 @@ async function trustedHosts($: Engine, root: string): Promise<string[]> {
   const hosts = await Promise.all([await sessionCwd($), root].map(folder => remoteHostOf($, folder).catch(() => undefined)))
 
   return hosts.filter((host): host is string => host !== undefined)
+}
+
+/** A pull request of a repository's branch that is open or merged: the branch is the change's. */
+const hasOpenOrMerged = (item: RepoPr): boolean => item.pr?.state === 'OPEN' || item.pr?.state === 'MERGED'
+
+/** This session's repositories of a change, each marked when the board read an open or merged pull request of its branch. */
+async function withPrFlags($: Engine, change: string, repos: readonly WorkRepo[]): Promise<WorkRepo[]> {
+  const snap = await read($, snapshotAtom)
+  const shown = snap?.change === change ? (snap.repoPrs ?? []) : []
+
+  return repos.map(item => {
+    const hasPr = shown.some(read => samePath(read.repo, item.repo) && read.branch === item.branch && hasOpenOrMerged(read))
+
+    return hasPr ? { ...item, hasPr } : item
+  })
 }
 
 /** What the board read before for a repository of the change, while its branch and its folder are the same. */
@@ -863,7 +879,7 @@ async function flushLedger($: Engine, isForced: boolean): Promise<void> {
     agents: agents
       .filter(agent => (agent.change ?? PRE_CHANGE) === change)
       .map(agent => ({ id: agent.id, type: agent.type, group: agent.group, usage: agent.usage, totalTokens: agent.totalTokens })),
-    repos: binding.change === undefined ? undefined : repos[binding.change],
+    repos: binding.change === undefined ? undefined : await withPrFlags($, binding.change, repos[binding.change] ?? []),
   }).catch(() => {
     isLedgerDirty = true
   })
@@ -1008,11 +1024,14 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
     const repos = await reposOfChange($, binding.change, dir)
     const before = previous?.change === binding.change ? previous.repoPrs : undefined
     // A repository new to the list, or with another branch, reads at once; one whose pull
-    // request may still change, as often as the pull request of the change.
+    // request may still change, as often as the pull request of the change. An archived change
+    // awaits no new pull request: only an open one may still merge.
+    const isArchived = previous?.archivedAs !== undefined
+    const isAwaited = (item: RepoPr) => isRepoPending(item) && (!isArchived || item.pr !== undefined)
     const isReposDue =
       repos.length !== (before?.length ?? 0) ||
       (repos.length > 0 &&
-        (request.isPr === true || repos.some(repo => readBefore(before, repo) === undefined) || (now - lastReposAt > PR_MS && (before ?? []).some(isRepoPending))))
+        (request.isPr === true || repos.some(repo => readBefore(before, repo) === undefined) || (now - lastReposAt > PR_MS && (before ?? []).some(isAwaited))))
     const isSame = fingerprint === lastSignature && previous?.change === binding.change && previous.root === root
     if (isSame && request.isForced !== true && !isGitDue && !isPrDue && !isReposDue) {
       return
@@ -1034,6 +1053,8 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
             })
     if (isReposDue && repos.length > 0) {
       lastReposAt = now
+      // The ledger tells the other sessions which branches have a pull request.
+      isLedgerDirty ||= (await read($, reposAtom))[binding.change] !== undefined
     }
     const holder = repos.length === 0 ? undefined : await repositoryAt($, root)
     const repoName = repos.length === 0 ? undefined : (holder?.name ?? root.replace(/\\/g, '/').split('/').filter(Boolean).at(-1))

@@ -38,13 +38,14 @@ export async function remoteHostOf($: EngineInterface, cwd: string): Promise<str
 /**
  * The host whose pull requests the board reads, from the `origin` remote: the host its name
  * tells, GitHub or GitLab, when that host's CLI is installed. A host whose name tells neither is
- * the one whose CLI is logged in to it. None without a remote or such a CLI. With `trusted`, a
- * host other than github.com, gitlab.com, or one of those is none: the board asks no CLI about a
- * host that a repository it did not open names.
+ * the one whose CLI is logged in to it. None without a remote or such a CLI.
  */
-async function readPrHost(io: Io, cwd: string, now: number, trusted?: readonly string[]): Promise<PrHost> {
-  const host = await originHost(io, cwd)
-  if (host === undefined || (trusted !== undefined && host !== 'github.com' && host !== 'gitlab.com' && !trusted.includes(host))) {
+async function readPrHost(io: Io, cwd: string, now: number): Promise<PrHost> {
+  return prHostOf(io, cwd, await originHost(io, cwd), now)
+}
+
+async function prHostOf(io: Io, cwd: string, host: string | undefined, now: number): Promise<PrHost> {
+  if (host === undefined) {
     return 'none'
   }
   const kind = hostKind(host)
@@ -64,9 +65,11 @@ async function readPrHost(io: Io, cwd: string, now: number, trusted?: readonly s
 
 /**
  * The host of another repository of a change, and the pull request of its branch, such as a
- * code repository of a store's change. The host is read again when `isHostDue`; `trusted`: the
- * hosts besides github.com and gitlab.com that it may be (see readPrHost). A host or a pull
- * request that cannot be read now keeps the one read before, so one failed read loses neither.
+ * code repository of a store's change. The host is read again when `isHostDue`. It must be
+ * github.com, gitlab.com, or one of `trusted`, the hosts of the folders the board trusts: the
+ * board asks no CLI about a host that a repository it did not open names, and drops what it read
+ * there before. A host or a pull request that cannot be read now keeps the one read before, so
+ * one failed read loses neither.
  */
 export async function readBranchPullRequest(
   $: EngineInterface,
@@ -76,7 +79,14 @@ export async function readBranchPullRequest(
   options: { isHostDue: boolean; trusted: readonly string[]; now: number },
 ): Promise<{ host: PrHost; pr?: PullRequest }> {
   const io = ioOf($)
-  const fresh = options.isHostDue || previous === undefined ? await readPrHost(io, dir, options.now, options.trusted) : previous.host
+  let fresh = previous?.host ?? 'none'
+  if (options.isHostDue || previous === undefined) {
+    const name = await originHost(io, dir)
+    if (name !== undefined && name !== 'github.com' && name !== 'gitlab.com' && !options.trusted.includes(name)) {
+      return { host: 'none' }
+    }
+    fresh = await prHostOf(io, dir, name, options.now)
+  }
   const host = fresh === 'none' && previous !== undefined ? previous.host : fresh
   const reader = hostNamed(host)
   const pr = (reader === undefined ? undefined : await reader.ofBranch(io, dir, branch, false)) ?? previous?.pr

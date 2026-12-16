@@ -274,10 +274,15 @@ branch it merges into, or the branch that has none yet, and counts the merged on
 The stage is done once every pull request is merged. Once the change is archived, no pull request
 is to come: the stage then shows `◐` when some are merged, else `–`. A repository is one of the
 change's when it is another repository than the one that holds the change, its worktree is on a
-branch of its own, and one of these holds:
+branch of its own, the session took the change up, and one of these holds:
 
 - The session works in it: its folder is in that repository.
 - The session, or one of its subagents, writes a file in it with Edit, Write, or NotebookEdit.
+
+The session takes a change up with a workflow command, a pin, a pick in the pane, its branch, or
+a file of the change that it writes. A change that the pane shows only as the only active one,
+such as the one change of a store, takes none of the session's repositories: the session may work
+on something else.
 
 A branch of its own is any branch but the default branch that git knows for the repository
 (`main` or `master` while it knows none), and not a detached HEAD. The board finds a pull request
@@ -285,9 +290,10 @@ by the branch it comes from, so a team that merges features into `develop`, or i
 feature branch, sees its pull requests too. In the session's own repository, the branch is the
 one of the session's folder: a subagent's worktree there adds no branch of its own.
 
-A repository keeps the first branch of the change that has a pull request: a later branch, such
-as an unrelated fix that the session moves on to, is none of the change's. A branch without a
-pull request gives way to the next one. An archived change takes no more repositories.
+A repository keeps the first branch of the change that has an open or merged pull request, in
+every session of the change: a later branch, such as an unrelated fix that a session moves on
+to, is none of the change's. A branch without a pull request, or with a closed one, gives way to
+the next one. An archived change takes no more repositories, and awaits no new pull request.
 
 The repository that holds the change counts as the others do. On its default branch without a
 pull request, such as a store whose changes go straight to `main`, it shows no row and needs none.
@@ -296,7 +302,8 @@ Each session names the repositories of the change in its ledger, so every sessio
 shows them, also one in the store's own checkout. Once a worktree is removed, the board reads its
 pull request in the repository's main folder; a repository with neither shows no row. The board
 asks `gh` or `glab` only about a repository on github.com, gitlab.com, or the host of the
-session's or the store's own remote, so a repository on another host shows no row. One without
+session's or the store's own remote, so a repository on another host shows no row, also once its
+remote moves there. One without
 `gh` or `glab` shows none either. A repository that a session wrote in by mistake, on a branch of
 its own, stays listed for the change.
 

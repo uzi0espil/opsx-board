@@ -3107,7 +3107,7 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     const state = repositories(on)
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
-    await $.command.run(typed('opsx-board', ''))
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await clock.advance(300)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     // The session's own repository is one of the change's, on the change's branch.
@@ -3157,10 +3157,12 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     await callTool($, { tool: 'Write', file_path: `${STORE}/openspec/changes/demo-change/design.md`, content: '# Design\n' })
     await $.turn.complete({ ...turn, turnId: 't-1' })
     await clock.advance(6000)
-    const written = JSON.parse(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`) ?? '{}') as { repos?: { name: string; dir: string; branch: string }[] }
-    expect(written.repos?.map(repo => [repo.name, repo.dir, repo.branch])).toEqual([
-      ['svc', SERVICE, 'demo-change'],
-      ['web', WEB, 'demo-change'],
+    const written = JSON.parse(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`) ?? '{}') as {
+      repos?: { name: string; dir: string; branch: string; hasPr?: boolean }[]
+    }
+    expect(written.repos?.map(repo => [repo.name, repo.dir, repo.branch, repo.hasPr])).toEqual([
+      ['svc', SERVICE, 'demo-change', true],
+      ['web', WEB, 'demo-change', true],
     ])
     await ui.unmount()
   })
@@ -3184,7 +3186,7 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     }
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
-    await $.command.run(typed('opsx-board', ''))
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await clock.advance(300)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     // The session's folder is on main: the change has one repository, and its row names where it merged.
@@ -3248,7 +3250,7 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     state.prsAt[`${SERVICE} wip`] = '[]'
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
-    await $.command.run(typed('opsx-board', ''))
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await clock.advance(300)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   no pull request yet · wip')
@@ -3284,7 +3286,7 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     state.prsAt[STORE] = '[]'
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
-    await $.command.run(typed('opsx-board', ''))
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await clock.advance(300)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /PR\s+0\/1 merged/ }))?.text).toBe('▶  PR      0/1 merged')
@@ -3309,7 +3311,7 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     state.mrsAt[WEB_WORKTREE] = mergeRequestOf(5, 'opened', 'main')
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
-    await $.command.run(typed('opsx-board', ''))
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await callTool($, { tool: 'Write', file_path: `${WEB_WORKTREE}/src/app.ts`, content: 'y\n' })
     await clock.advance(1000)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -3349,16 +3351,26 @@ describe('opsx-board with a pull request in each repository of a change', () => 
       state.remotes[top] = remote
       state.files.set(`${top}/x.ts`, 'x\n')
     }
+    on('tool.call', { tool: 'Bash' }, () => ({ result: '' }))
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await callTool($, { tool: 'Write', file_path: '/api/x.ts', content: 'y\n' })
     await callTool($, { tool: 'Write', file_path: '/ext/x.ts', content: 'y\n' })
-    await $.command.run(typed('opsx-board', ''))
     await clock.advance(1000)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ key: 'pr:api' })).toBeDefined()
     expect(await ui.find({ key: 'pr:ext' })).toBeUndefined()
-    expect(state.runsAt.filter(run => run.startsWith('/ext: gh') || run.startsWith('/ext: glab') || run.includes('github.evil.example'))).toEqual([])
+    const asked = () => state.runsAt.filter(run => /^\/(ext|api): (gh|glab) /.test(run) || run.includes('evil.example'))
+    expect(asked().filter(run => run.startsWith('/ext'))).toEqual([])
+
+    // The api repository's remote moves to that host: its row goes, and no CLI asks there.
+    state.remotes['/api'] = 'https://github.evil.example/o/api.git'
+    const before = asked().length
+    await callTool($, { tool: 'Bash', command: 'git push' })
+    await clock.advance(65_000)
+    expect(await ui.find({ key: 'pr:api' })).toBeUndefined()
+    expect(asked().length).toBe(before)
     await ui.unmount()
   })
 
@@ -3367,18 +3379,87 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     const state = repositories(on)
     on('tool.call', { tool: 'Bash' }, () => ({ result: '' }))
     state.branches[SERVICE] = 'main'
+    state.worktreeMains['/api'] = '/api'
+    state.branches['/api'] = 'demo-change'
+    state.files.set('/api/x.ts', 'x\n')
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
-    await $.command.run(typed('opsx-board', ''))
-    await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await callTool($, { tool: 'Write', file_path: `${WEB}/src/app.ts`, content: 'y\n' })
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await rowText(ui, 'pr:web')).toBe('·  web   no merge request yet · demo-change')
     archive(state, STORE, '2026-10-22-demo-change')
     await callTool($, { tool: 'Bash', command: 'openspec archive demo-change --yes' })
     await clock.advance(1000)
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: /archived/ })).toBeDefined()
+
+    // No merge request is to come: the board asks for none, and a later write adds no repository.
+    const webReads = () => state.runsAt.filter(run => run.startsWith(`${WEB}: glab api`)).length
+    const reads = webReads()
+    await callTool($, { tool: 'Write', file_path: '/api/x.ts', content: 'y\n' })
+    await clock.advance(130_000)
+    expect(webReads()).toBe(reads)
+    expect(await ui.find({ key: 'pr:api' })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('a change that the session only shows, as the store’s only active one, takes none of its repositories', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
     await callTool($, { tool: 'Write', file_path: `${WEB}/src/app.ts`, content: 'y\n' })
+    await $.command.run(typed('opsx-board', ''))
     await clock.advance(1000)
-    expect(await ui.find({ key: 'pr:web' })).toBeUndefined()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    // The store's pull request alone, as for a change of one repository.
+    expect(await rowText(ui, 'pr')).toBe('✔  PR      #7 merged → main · open in the browser ↗')
+    await $.turn.complete({ ...turn, turnId: 't-1' })
+    await clock.advance(6000)
+    expect(JSON.parse(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`) ?? '{}').repos).toEqual([])
+
+    // The person takes the change up: the session's repository is one of the change's.
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('a closed pull request gives way to the branch that redoes the work', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    on('tool.call', { tool: 'Bash' }, () => ({ result: '' }))
+    state.prsAt[SERVICE] = pullRequest('svc', 12, 'CLOSED', 'develop')
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(300)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 closed → develop ↗')
+    state.branches[SERVICE] = 'demo-change-v2'
+    state.prsAt[`${SERVICE} demo-change-v2`] = pullRequest('svc', 15, 'OPEN', 'develop')
+    await callTool($, { tool: 'Bash', command: 'git checkout -b demo-change-v2' })
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #15 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('sessions that name another branch of a repository agree on the first one with a pull request', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    state.repoRoot = STORE
+    state.contexts[STORE] = { root: { path: STORE, source: 'nearest', role: 'openspec_root' }, members: [], status: [] }
+    state.prsAt[`${SERVICE} hotfix-login`] = pullRequest('svc', 99, 'OPEN', 'main')
+    // An older session names the change's branch, with its pull request; a newer one, a later fix.
+    const ledgerOf = (session: string, branch: string, at: number) =>
+      JSON.stringify({ change: 'demo-change', sessionId: session, updatedAt: at, main: {}, agents: [], repos: [{ repo: `${SERVICE}/.git`, dir: SERVICE, name: 'svc', branch, at, hasPr: true }] })
+    state.files.set(`${projectLedgers(HOME, STORE)}/demo-change/sess-2.json`, ledgerOf('sess-2', 'demo-change', NOW - 60_000))
+    state.files.set(`${projectLedgers(HOME, STORE)}/demo-change/sess-3.json`, ledgerOf('sess-3', 'hotfix-login', NOW - 1000))
+    await $.session.start({ cwd: STORE, surface: 'terminal', isInteractive: true })
+    await clock.advance(34_000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
     await ui.unmount()
   })
 
@@ -3388,8 +3469,8 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     state.isGlabMissing = true
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
     await callTool($, { tool: 'Write', file_path: `${WEB}/src/app.ts`, content: 'y\n' })
-    await $.command.run(typed('opsx-board', ''))
     await clock.advance(300)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /PR\s+1\/2 merged/ }))?.text).toBeDefined()

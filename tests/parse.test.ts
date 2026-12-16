@@ -279,10 +279,14 @@ describe('parse', () => {
     // An entry without every field, or with a line break, is none.
     expect(reposOfLedger([api, { ...web, at: '1' }, { ...web, branch: 'a\nb' }, { ...web, dir: '' }, null, 'api'])).toEqual([api])
     expect(reposOfLedger(undefined)).toEqual([])
-    // The first list keeps its entry; of the rest, the newest of each repository counts.
+    expect(reposOfLedger([{ ...api, hasPr: true }, { ...web, hasPr: 'yes' }])).toEqual([{ ...api, hasPr: true }, web])
+    // The session's own entry, else the newest; a branch with a pull request before both, the first one named.
     const older = { ...api, branch: 'old', at: 1 }
     const newer = { ...web, branch: 'new', at: 5 }
     expect(mergeRepos([api], [older, web, newer], samePath)).toEqual([api, newer])
+    const firstPr = { ...api, branch: 'first', at: 1, hasPr: true }
+    const laterPr = { ...api, branch: 'later', at: 3, hasPr: true }
+    expect(mergeRepos([api], [laterPr, firstPr], samePath)).toEqual([firstPr])
   })
 
   test('the first argument of a command that takes a change, and the names that complete it', async () => {

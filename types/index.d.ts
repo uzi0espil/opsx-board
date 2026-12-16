@@ -230,9 +230,10 @@ export type PrHost = 'github' | 'gitlab' | 'none'
  * change: one where a session of the change works on a branch of its own. `repo`: the folder
  * that git shares across the repository's worktrees, which tells repositories apart. `dir`: the
  * worktree of that work, where `gh` or `glab` runs. `name`: the repository's folder name. `at`:
- * when a session saw the work there.
+ * when a session first saw the work on that branch. `hasPr`: the session read an open or merged
+ * pull request of the branch.
  */
-export type WorkRepo = { repo: string; dir: string; name: string; branch: string; at: number }
+export type WorkRepo = { repo: string; dir: string; name: string; branch: string; at: number; hasPr?: boolean }
 
 /** A repository of a change with its host, and the pull request of its branch once one exists. */
 export type RepoPr = WorkRepo & { host: PrHost; pr?: PullRequest }

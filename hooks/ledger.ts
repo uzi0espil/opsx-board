@@ -74,24 +74,32 @@ export const reposOfLedger = (json: unknown): WorkRepo[] =>
     if (typeof item !== 'object' || item === null) {
       return []
     }
-    const { repo, dir, name, branch, at } = item as Record<string, unknown>
+    const { repo, dir, name, branch, at, hasPr } = item as Record<string, unknown>
     const isText = (value: unknown): value is string => typeof value === 'string' && value !== '' && !/[\r\n]/.test(value)
 
     return isText(repo) && isText(dir) && isText(name) && isText(branch) && typeof at === 'number' && Number.isFinite(at)
-      ? [{ repo, dir, name, branch, at }]
+      ? [{ repo, dir, name, branch, at, ...(hasPr === true ? { hasPr } : {}) }]
       : []
   })
 
 /**
- * One list of repositories from several: each repository once, by the folder git shares across
- * its worktrees. A repository of the first list keeps its entry; of the rest, the newest counts.
+ * One list of repositories from this session's and the other sessions': each repository once, by
+ * the folder git shares across its worktrees. The first branch named with an open or merged pull
+ * request counts, so every session of the change shows the same one; else this session's own
+ * entry, else the newest.
  */
-export const mergeRepos = (first: readonly WorkRepo[], rest: readonly WorkRepo[], isSame: (a: string, b: string) => boolean): WorkRepo[] => {
-  const merged = [...first]
-  for (const item of [...rest].sort((a, b) => b.at - a.at)) {
-    if (!merged.some(known => isSame(known.repo, item.repo))) {
-      merged.push(item)
+export const mergeRepos = (mine: readonly WorkRepo[], theirs: readonly WorkRepo[], isSame: (a: string, b: string) => boolean): WorkRepo[] => {
+  const all = [...mine, ...theirs]
+  const merged: WorkRepo[] = []
+  for (const item of all) {
+    if (merged.some(known => isSame(known.repo, item.repo))) {
+      continue
     }
+    const same = all.filter(other => isSame(other.repo, item.repo))
+    const withPr = same.filter(other => other.hasPr === true).sort((a, b) => a.at - b.at)[0]
+    const own = mine.find(other => isSame(other.repo, item.repo))
+    const newest = [...same].sort((a, b) => b.at - a.at)[0]
+    merged.push(withPr ?? own ?? newest ?? item)
   }
 
   return merged
