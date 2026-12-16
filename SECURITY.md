@@ -29,6 +29,11 @@ The plugin runs inside the Claude Code session of the person who installs it. In
   on it. On Windows, `openspec` runs through `cmd /c`, and not in a network folder
   (`\\server\share`), where `cmd` cannot start. Of the GitLab API, `glab api` makes GET requests
   only, and `clickup` runs `version` and `task view` only;
+- learns the repository and the branch of a folder where the session or one of its subagents
+  writes a file, through the engine and `git rev-parse --git-common-dir`. In another repository
+  than the change's, on a branch of its own, it runs `git remote get-url origin` and `gh` or
+  `glab` there, to read the pull request of that branch. A ledger of another session of the same
+  change may name such a folder; the board runs there only while the folder exists;
 - calls two read tools of the session's Atlassian MCP server, `getAccessibleAtlassianResources`
   and `getJiraIssue`, for a `board.yaml` with a `jira` ref, and only when the person's
   permission rules allow the tool. It asks the rules first, so it opens no permission dialog;

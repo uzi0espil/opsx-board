@@ -18,10 +18,12 @@ import type {
   Phase,
   PlanningItem,
   ReaderDoc,
+  RepoPr,
   Report,
   SessionFigures,
   Snapshot,
   Usage,
+  WorkRepo,
 } from '../types'
 import {
   PRE_CHANGE,
@@ -30,6 +32,7 @@ import {
   boardHome,
   claimOldLedgers,
   fromModelUsage,
+  mergeRepos,
   projectLedgers,
   readOthers,
   tokensOf,
@@ -41,7 +44,7 @@ import { currentStage, phaseOfStage, statusLine } from './model'
 import { flowOf, nextStep, stagesOf } from './stages'
 import { groupViews } from './stages/apply'
 import { findingsNote, isApplyRun, isDesigning, isExploring } from './stages/evidence'
-import { prWords } from './hosts'
+import { prWords, readBranchPullRequest } from './hosts'
 import {
   changeFromArgs,
   changeFolderOfPath,
@@ -62,7 +65,7 @@ import {
   phaseOfCommand,
 } from './parse'
 import { openItem, planFiles, refreshPlan } from './providers'
-import { gitCommonDir, isInside, realPath, resolveRoot, sameFolderIn, samePath, worktreesOf } from './roots'
+import { gitCommonDir, isInside, realPath, repositoryName, resolveRoot, sameFolderIn, samePath, worktreesOf } from './roots'
 import {
   archivedChanges,
   changeProgress,
@@ -98,6 +101,7 @@ const expandedAtom = atom({ plugin: 'opsx-board', key: 'expanded' } as const, {}
 const readerAtom = atom({ plugin: 'opsx-board', key: 'reader' } as const, null as ReaderDoc | null)
 const hintsAtom = atom({ plugin: 'opsx-board', key: 'hints' } as const, null as BoardHints | null)
 const rootAtom = atom({ plugin: 'opsx-board', key: 'root' } as const, null as OpenSpecRoot | null)
+const reposAtom = atom({ plugin: 'opsx-board', key: 'repos' } as const, {} as Record<string, WorkRepo[]>)
 
 const TITLE = 'OpenSpec board'
 const COMMAND = 'opsx-board'
@@ -134,11 +138,15 @@ const workFolders: { spelled: string; kind: FolderKind; path: string }[] = []
 // Counts the moves of the OpenSpec root and of the session's folder: what a lookup found under an
 // earlier count is kept no longer.
 let rootGeneration = 0
+// What the board found the repository of each folder to be, read again once GIT_MS old.
+const repoCache = new Map<string, { at: number; found: Promise<RepoAt | undefined> }>()
 // The changes whose old, shared ledgers this session has already looked for.
 const claimedChanges = new Set<string>()
 let lastSignature = ''
 let lastGitAt = 0
 let lastPrAt = 0
+// When the board last asked the hosts of the change's other repositories for their pull requests.
+let lastReposAt = 0
 let lastLedgerAt = 0
 let isLedgerDirty = false
 let isRefreshing = false
@@ -241,6 +249,7 @@ async function followCwd($: Engine): Promise<boolean> {
   lastSignature = ''
   lastGitAt = 0
   lastPrAt = 0
+  lastReposAt = 0
 
   return true
 }
@@ -341,6 +350,114 @@ async function changeRoot($: Engine, dir: string, change: string, previous: Snap
   }
 
   return (await hasChange($, before, change)) ? before : dir
+}
+
+/**
+ * The repository of a folder: the folder that git shares across its worktrees, which tells
+ * repositories apart, its name, the top of the worktree that holds the folder, and that
+ * worktree's branch. `isDefault`: the worktree is on the branch changes land on, the default
+ * branch (`main` or `master` while none is known), or on none, a detached HEAD.
+ */
+type RepoAt = { repo: string; name: string; top: string; branch?: string; isDefault: boolean }
+
+async function repositoryAt($: Engine, folder: string): Promise<RepoAt | undefined> {
+  const now = await $.clock.now()
+  const known = repoCache.get(folder)
+  if (known !== undefined && now - known.at < GIT_MS) {
+    return known.found
+  }
+  const found = lookUpRepository($, folder).catch(() => undefined)
+  repoCache.set(folder, { at: now, found })
+
+  return found
+}
+
+async function lookUpRepository($: Engine, folder: string): Promise<RepoAt | undefined> {
+  const copy = await $.vcs.detect({ path: folder })
+  const common = copy === null || copy.vcs !== 'git' ? undefined : await gitCommonDir($, copy.root)
+  if (copy === null || common === undefined) {
+    return undefined
+  }
+  const branch = copy.branch ?? undefined
+  const isDefault =
+    branch === undefined || branch === 'HEAD' || (copy.defaultBranch === null ? branch === 'main' || branch === 'master' : branch === copy.defaultBranch)
+
+  return { repo: (await realPath($, common)) ?? common, name: repositoryName(common), top: copy.root, branch, isDefault }
+}
+
+/**
+ * Notes the repository of a folder where the session works on the bound change, such as a code
+ * repository of a store's change, and says whether the change's list changed. It counts when it
+ * is another repository than the one that holds the change, and on a branch of its own. The
+ * session's own repository counts with the branch of the session's folder, so a subagent's
+ * worktree of it adds no branch of its own.
+ */
+async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
+  const change = (await read($, bindingAtom)).change
+  if (change === undefined) {
+    return false
+  }
+  const generation = rootGeneration
+  const root = await planningDir($)
+  // The OpenSpec root itself, such as the session's folder in a single repository, needs no git.
+  if (samePath(folder, root)) {
+    return false
+  }
+  const [found, planning, own] = await Promise.all([repositoryAt($, folder), repositoryAt($, root), repositoryAt($, await sessionCwd($))])
+  if (found === undefined || generation !== rootGeneration || (planning !== undefined && samePath(found.repo, planning.repo))) {
+    return false
+  }
+  const at = own !== undefined && samePath(own.repo, found.repo) ? own : found
+  if (at.branch === undefined || at.isDefault) {
+    return false
+  }
+  const branch = at.branch
+  const listed = (await read($, reposAtom))[change] ?? []
+  if (listed.some(item => samePath(item.repo, at.repo) && item.branch === branch && samePath(item.dir, at.top))) {
+    return false
+  }
+  const now = await $.clock.now()
+  await update($, reposAtom, repos => ({
+    ...repos,
+    [change]: [...(repos[change] ?? []).filter(item => !samePath(item.repo, at.repo)), { repo: at.repo, dir: at.top, name: at.name, branch, at: now }],
+  }))
+  isLedgerDirty = true
+
+  return true
+}
+
+/**
+ * The other repositories of a change: this session's, then those that the ledgers of the
+ * change's other sessions name, the newest of each, while its folder is there. `dir`: the
+ * OpenSpec root, whose repository holds the change and is none of these.
+ */
+async function reposOfChange($: Engine, change: string, dir: string): Promise<WorkRepo[]> {
+  const [own, others] = await Promise.all([read($, reposAtom), read($, othersAtom)])
+  const mine = own[change] ?? []
+  const theirs = others.change === change ? (others.repos ?? []) : []
+  if (mine.length === 0 && theirs.length === 0) {
+    return []
+  }
+  const planning = await repositoryAt($, dir)
+  const merged = mergeRepos(mine, theirs, samePath).filter(item => planning === undefined || !samePath(item.repo, planning.repo))
+  // A worktree of another session may be gone: the board runs nothing where no folder is.
+  const isThere = await Promise.all(merged.map(item => mine.includes(item) || $.fs.exists(item.dir).catch(() => false)))
+
+  return merged.filter((_, index) => isThere[index])
+}
+
+/** What the board read before for a repository of the change, while its branch and its folder are the same. */
+const readBefore = (previous: readonly RepoPr[] | undefined, repo: WorkRepo): RepoPr | undefined =>
+  previous?.find(item => samePath(item.repo, repo.repo) && item.branch === repo.branch && samePath(item.dir, repo.dir))
+
+/** A repository whose pull request may still change: none yet, or open. One without a host never does. */
+const isRepoPending = (item: RepoPr): boolean => item.host !== 'none' && item.pr?.state !== 'MERGED' && item.pr?.state !== 'CLOSED'
+
+/** The pull request of each repository's branch, from the repository's own host. */
+async function readRepoPrs($: Engine, repos: readonly WorkRepo[], previous: readonly RepoPr[] | undefined, isHostDue: boolean, now: number): Promise<RepoPr[]> {
+  return Promise.all(
+    repos.map(async repo => ({ ...repo, ...(await readBranchPullRequest($, repo.dir, repo.branch, readBefore(previous, repo), isHostDue, now)) })),
+  )
 }
 
 async function tick($: Engine): Promise<void> {
@@ -653,6 +770,14 @@ async function announce($: Engine, before: Snapshot | null, after: Snapshot): Pr
     const words = prWords(after.prHost)
     notify($, `${words.title} ${words.ref(after.pr.number)} ${after.pr.state.toLowerCase()}`)
   }
+  // A pull request opened in a repository the change already lists.
+  for (const item of after.repoPrs ?? []) {
+    const old = (before.repoPrs ?? []).find(known => samePath(known.repo, item.repo) && known.branch === item.branch)
+    if (old !== undefined && old.pr === undefined && item.pr !== undefined) {
+      const words = prWords(item.host)
+      notify($, `${item.name}: ${words.title} ${words.ref(item.pr.number)} ${item.pr.state.toLowerCase()}`)
+    }
+  }
   if (before.archivedAs === undefined && after.archivedAs !== undefined) {
     notify($, `${after.change} archived`)
   }
@@ -668,7 +793,7 @@ async function flushLedger($: Engine, isForced: boolean): Promise<void> {
   if (project === undefined) {
     return
   }
-  const [binding, main, agents] = await Promise.all([read($, bindingAtom), read($, mainAtom), read($, agentsAtom)])
+  const [binding, main, agents, repos] = await Promise.all([read($, bindingAtom), read($, mainAtom), read($, agentsAtom), read($, reposAtom)])
   const change = binding.change ?? PRE_CHANGE
   isLedgerDirty = false
   lastLedgerAt = now
@@ -681,6 +806,7 @@ async function flushLedger($: Engine, isForced: boolean): Promise<void> {
     agents: agents
       .filter(agent => (agent.change ?? PRE_CHANGE) === change)
       .map(agent => ({ id: agent.id, type: agent.type, group: agent.group, usage: agent.usage, totalTokens: agent.totalTokens })),
+    repos: binding.change === undefined ? undefined : repos[binding.change],
   }).catch(() => {
     isLedgerDirty = true
   })
@@ -817,8 +943,21 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
       ((previous.archivedAs === undefined && previous.commits.some(commit => commit.kind === 'artifacts' || commit.kind === 'task')) ||
         (isOffBranch && previous.pr?.state === 'OPEN'))
     const isPrDue = request.isPr === true || (isMidFlight && now - lastPrAt > PR_MS)
+    // The session's own repository is one of the change's when it holds not the change, such as
+    // a code repository of a store: its branch, as git tells it now.
+    if (isGitDue) {
+      await noteWorkRepo($, await sessionCwd($)).catch(() => false)
+    }
+    const repos = await reposOfChange($, binding.change, dir)
+    const before = previous?.change === binding.change ? previous.repoPrs : undefined
+    // A repository new to the list, or with another branch, reads at once; one whose pull
+    // request may still change, as often as the pull request of the change.
+    const isReposDue =
+      repos.length !== (before?.length ?? 0) ||
+      (repos.length > 0 &&
+        (request.isPr === true || repos.some(repo => readBefore(before, repo) === undefined) || (now - lastReposAt > PR_MS && (before ?? []).some(isRepoPending))))
     const isSame = fingerprint === lastSignature && previous?.change === binding.change && previous.root === root
-    if (isSame && request.isForced !== true && !isGitDue && !isPrDue) {
+    if (isSame && request.isForced !== true && !isGitDue && !isPrDue && !isReposDue) {
       return
     }
     // Only git or the pull request is due: refresh those, and run no openspec CLI.
@@ -826,7 +965,21 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
       isSame && request.isForced !== true && previous !== null && known !== null
         ? { snap: await refreshGit($, root, previous, known, isGitDue, isPrDue, now), hints: known }
         : await collectSnapshot($, root, binding.change, { runs: live.designRuns, previous, isGitDue, isPrDue, now })
-    const snap = collected.snap
+    const repoPrs =
+      repos.length === 0
+        ? undefined
+        : isReposDue
+          ? await readRepoPrs($, repos, before, isGitDue, now)
+          : repos.flatMap(repo => {
+              const read = readBefore(before, repo)
+
+              return read === undefined ? [] : [{ ...repo, host: read.host, ...(read.pr === undefined ? {} : { pr: read.pr }) }]
+            })
+    if (isReposDue && repos.length > 0) {
+      lastReposAt = now
+    }
+    const repoName = repos.length === 0 ? undefined : ((await repositoryAt($, root))?.name ?? root.replace(/\\/g, '/').split('/').filter(Boolean).at(-1))
+    const snap: Snapshot = { ...collected.snap, repoPrs, repoName }
     // The fingerprint names the files of the hints; new hints may name other files.
     const isNewHints = JSON.stringify(collected.hints) !== JSON.stringify(known)
     lastSignature = isNewHints ? '' : fingerprint
@@ -942,6 +1095,8 @@ async function startSession($: Engine, dir: string): Promise<void> {
   claimedChanges.clear()
   changeNames = undefined
   progressCache.clear()
+  repoCache.clear()
+  lastReposAt = 0
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
   $.clock.after(200, () => {
@@ -1254,6 +1409,18 @@ async function noteToolUse($: Engine, input: ToolUse, isError: boolean): Promise
     return
   }
   const path = (input.file_path ?? input.notebook_path ?? '').replace(/\\/g, '/')
+  // A file the session or a subagent wrote: its repository may be one of the change's.
+  const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) || '/' : ''
+  if (!isError && folder !== '') {
+    void noteWorkRepo($, folder).then(
+      isNew => {
+        if (isNew) {
+          void refresh($, {})
+        }
+      },
+      () => undefined,
+    )
+  }
   const written = isError ? undefined : changeFolderOfPath(path)
   if (written !== undefined) {
     // Where the session works on a change is where its own loop writes, in a folder the board

@@ -131,8 +131,9 @@ take work items from backlog files, and read the verdict of a review artifact. S
 ## What it touches
 
 - **Reads** the repository of the session, or the OpenSpec store it names, through the
-  `openspec` CLI, git, `gh`, `glab`, and `clickup`, Jira issues through two read tools of the
-  Atlassian connector that your permission rules allow, and its own folder,
+  `openspec` CLI, git, `gh`, `glab`, and `clickup`; the pull requests of the other repositories
+  where the change's sessions write on a branch of their own; Jira issues through two read tools
+  of the Atlassian connector that your permission rules allow; and its own folder,
   `~/.claude/opsx-board/`.
 - **Writes** only its token ledgers, under `~/.claude/opsx-board/`.
 - **Runs no workflow command.** Next fills the prompt; you decide to send it.

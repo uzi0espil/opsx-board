@@ -44,16 +44,16 @@ async function isGlabHost(io: Io, cwd: string, host: string): Promise<boolean> {
 // A merge request's state in the words of a pull request. A locked one is being merged.
 const STATES: Record<string, string> = { opened: 'OPEN', locked: 'OPEN', merged: 'MERGED', closed: 'CLOSED' }
 
-/** A merge request of the GitLab API as a pull request: its `iid`, its state, and its page. */
+/** A merge request of the GitLab API as a pull request: its `iid`, its state, its page, and the branch it merges into. */
 export const fromMergeRequest = (json: unknown): PullRequest | undefined => {
   if (typeof json !== 'object' || json === null) {
     return undefined
   }
-  const { iid, state, web_url: url } = json as { iid?: unknown; state?: unknown; web_url?: unknown }
+  const { iid, state, web_url: url, target_branch: base } = json as { iid?: unknown; state?: unknown; web_url?: unknown; target_branch?: unknown }
   const known = typeof state === 'string' ? STATES[state] : undefined
 
   return typeof iid === 'number' && Number.isSafeInteger(iid) && iid > 0 && known !== undefined && typeof url === 'string' && /^https?:\/\//.test(url)
-    ? { number: iid, state: known, url }
+    ? { number: iid, state: known, url, ...(typeof base === 'string' && base !== '' ? { base } : {}) }
     : undefined
 }
 

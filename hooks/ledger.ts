@@ -4,7 +4,7 @@
 // list, and one file per session, so parallel sessions never write the same file.
 import type { EngineInterface, ModelUsage } from 'claude-code'
 
-import type { AgentRun, Others, Usage } from '../types'
+import type { AgentRun, Others, Usage, WorkRepo } from '../types'
 
 type Engine = EngineInterface
 
@@ -64,6 +64,37 @@ export type LedgerFile = {
   updatedAt: number
   main: Record<string, Usage>
   agents: { id: string; type: string; group?: string; usage: Usage; totalTokens?: number }[]
+  /** The other repositories where the session works on the change, besides the one that holds it. */
+  repos?: WorkRepo[]
+}
+
+/** The repositories a ledger names, each with every field as the board writes it; any other entry is none. */
+export const reposOfLedger = (json: unknown): WorkRepo[] =>
+  (Array.isArray(json) ? json : []).flatMap((item: unknown): WorkRepo[] => {
+    if (typeof item !== 'object' || item === null) {
+      return []
+    }
+    const { repo, dir, name, branch, at } = item as Record<string, unknown>
+    const isText = (value: unknown): value is string => typeof value === 'string' && value !== '' && !/[\r\n]/.test(value)
+
+    return isText(repo) && isText(dir) && isText(name) && isText(branch) && typeof at === 'number' && Number.isFinite(at)
+      ? [{ repo, dir, name, branch, at }]
+      : []
+  })
+
+/**
+ * One list of repositories from several: each repository once, by the folder git shares across
+ * its worktrees. A repository of the first list keeps its entry; of the rest, the newest counts.
+ */
+export const mergeRepos = (first: readonly WorkRepo[], rest: readonly WorkRepo[], isSame: (a: string, b: string) => boolean): WorkRepo[] => {
+  const merged = [...first]
+  for (const item of [...rest].sort((a, b) => b.at - a.at)) {
+    if (!merged.some(known => isSame(known.repo, item.repo))) {
+      merged.push(item)
+    }
+  }
+
+  return merged
 }
 
 // A change, a session, and a project name a folder or a file under the board's folder, and nothing else.
@@ -145,12 +176,13 @@ export async function claimOldLedgers($: Engine, home: string, dir: string, chan
 }
 
 /**
- * Sums the ledgers other sessions of the project wrote for `change`, and names the project's
- * changes that other sessions work on now. `root` is the project's ledger folder (`projectLedgers`).
+ * Sums the ledgers other sessions of the project wrote for `change`, with the repositories they
+ * name, and names the project's changes that other sessions work on now. `root` is the
+ * project's ledger folder (`projectLedgers`).
  */
 export async function readOthers($: Engine, root: string, change: string | undefined, sessionId: string): Promise<Others> {
   const now = await $.clock.now()
-  const others: Others = { usage: zeroUsage(), sessions: 0, activeChanges: [], phases: [] }
+  const others: Others = { usage: zeroUsage(), sessions: 0, activeChanges: [], phases: [], repos: [], change }
   const phases = new Set<string>()
   const folders = await $.fs.list(root).catch(() => [])
   for (const folder of folders) {
@@ -176,6 +208,7 @@ export async function readOthers($: Engine, root: string, change: string | undef
           )
           others.usage = addUsage(others.usage, addUsage(sumPhases(parsed.main), agents))
           others.sessions += 1
+          others.repos = [...(others.repos ?? []), ...reposOfLedger(parsed.repos)]
           for (const [phase, usage] of Object.entries(parsed.main)) {
             if (tokensOf(usage) > 0) {
               phases.add(phase)

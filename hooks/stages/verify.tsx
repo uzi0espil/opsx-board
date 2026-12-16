@@ -30,6 +30,7 @@ export const verifyStage: StageKind = {
           ? 'active'
           : ctx.isArchived ||
               snap?.pr !== undefined ||
+              (snap?.repoPrs ?? []).some(item => item.pr !== undefined) ||
               live.reviewCounts !== undefined ||
               live.verifyVerdict !== undefined ||
               commits.some(commit => commit.kind === 'review-fix')

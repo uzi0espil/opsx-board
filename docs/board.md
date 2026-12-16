@@ -124,8 +124,10 @@ as the folder holds it. These rules keep it to that case:
   refused counts not. A subagent may work in a worktree of its own.
 - When the session moves to another folder, or the root moves, those folders count no longer.
 
-The branch, the commits, and the pull request come from the repository of the folder that holds
-the change: the store, for a change in a store.
+The branch and the commits come from the repository of the folder that holds the change: the
+store, for a change in a store. The PR stage shows the pull request of that repository, and of
+each other repository where the change's sessions work: see
+[Pull requests in several repositories](#pull-requests-in-several-repositories).
 
 ## Stages
 
@@ -253,7 +255,40 @@ after it, so it never holds Next back. An open pull request counts as a review t
 Verify shows done. Without the CLI of the repository's host, `gh` for GitHub or `glab` for
 GitLab, or in a repository on another host, the board cannot see a pull request, and it shows no
 PR stage. A change merged into the main branch and not archived finds the pull request of the
-last commit that changed its folder.
+last commit that changed its folder. The row names the branch the pull request merges into:
+`#227 open → main`.
+
+### Pull requests in several repositories
+
+A change can have work in more than one repository, such as a change of a store with code in two
+service repositories. The PR stage then lists each repository with its pull request and the
+branch it merges into, or the branch that has none yet, and counts the merged ones:
+
+```text
+▶  PR      1/3 merged
+·  specs #7 merged → main ↗
+·  api   #12 open → develop ↗
+·  web   no merge request yet · csv-export
+```
+
+The stage is done once every pull request is merged. A repository is one of the change's when it
+is another repository than the one that holds the change, its worktree is on a branch of its own,
+and one of these holds:
+
+- The session works in it: its folder is in that repository.
+- The session, or one of its subagents, writes a file in it with Edit, Write, or NotebookEdit.
+
+A branch of its own is any branch but the default branch that git knows for the repository
+(`main` or `master` while it knows none), and not a detached HEAD. The board finds a pull request
+by the branch it comes from, so a team that merges features into `develop`, or into another
+feature branch, sees its pull requests too. In the session's own repository, the branch is the
+one of the session's folder: a subagent's worktree there adds no branch of its own.
+
+Each session names the repositories of the change in its ledger, so every session of the change
+shows them, also one in the store's own checkout. The board reads a repository of another
+session only while its folder is there. A repository whose host the board cannot read, without
+`gh` or `glab`, shows no row. A repository that a session wrote in by mistake, on a branch of its
+own, stays listed for the change.
 
 ## Progress report tool
 

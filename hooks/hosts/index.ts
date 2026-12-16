@@ -49,6 +49,27 @@ async function readPrHost(io: Io, cwd: string, now: number): Promise<PrHost> {
   return 'none'
 }
 
+/**
+ * The host of another repository of a change, and the pull request of its branch, such as a
+ * code repository of a store's change. The host is read again when `isHostDue`, and a pull
+ * request that the host cannot read now keeps the one read before.
+ */
+export async function readBranchPullRequest(
+  $: EngineInterface,
+  dir: string,
+  branch: string,
+  previous: { host: PrHost; pr?: PullRequest } | undefined,
+  isHostDue: boolean,
+  now: number,
+): Promise<{ host: PrHost; pr?: PullRequest }> {
+  const io = ioOf($)
+  const host = isHostDue || previous === undefined ? await readPrHost(io, dir, now) : previous.host
+  const reader = hostNamed(host)
+  const pr = (reader === undefined ? undefined : await reader.ofBranch(io, dir, branch, false)) ?? previous?.pr
+
+  return pr === undefined ? { host } : { host, pr }
+}
+
 /** The last commit of `git log` that `args` name: its hash and its subject. */
 async function lastCommit(io: Io, cwd: string, args: readonly string[]): Promise<CommitRef | undefined> {
   const log = await io.run(['git', 'log', '-1', ...args.slice(0, 1), '--format=%H%x09%s', '--', ...args.slice(1)], cwd)
