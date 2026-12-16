@@ -441,14 +441,17 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
   }
   const branch = at.branch
   // A branch that names another active change, or that this session lists for another change, is
-  // that change's: the session moved on to this one before it left the branch.
-  const others = (await activeChanges($, root)).filter(name => name !== change)
-  const ownRepos = await read($, reposAtom)
-  const isElsewhere = Object.entries(ownRepos).some(
-    ([other, items]) => other !== change && items.some(item => samePath(item.repo, at.repo) && item.branch === branch),
-  )
-  if (isElsewhere || changeFromBranch(branch, others) !== undefined) {
-    return false
+  // that change's: the session moved on to this one before it left the branch. One that names
+  // this change is this change's, also when the session made it before the change.
+  if (changeFromBranch(branch, [change]) === undefined) {
+    const others = (await activeChanges($, root)).filter(name => name !== change)
+    const ownRepos = await read($, reposAtom)
+    const isElsewhere = Object.entries(ownRepos).some(
+      ([other, items]) => other !== change && items.some(item => samePath(item.repo, at.repo) && item.branch === branch),
+    )
+    if (isElsewhere || changeFromBranch(branch, others) !== undefined) {
+      return false
+    }
   }
   const snap = await read($, snapshotAtom)
   const shown = snap?.change === change ? snap : undefined

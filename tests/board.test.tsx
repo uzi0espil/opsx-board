@@ -3575,6 +3575,18 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     await callTool($, { tool: 'Bash', command: 'git checkout -b other-change' })
     await clock.advance(1000)
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #14 open → develop ↗')
+
+    // Back on the first change, a branch made for a change still to come; then that change.
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    state.branches[SERVICE] = 'next-change'
+    state.prsAt[`${SERVICE} next-change`] = '[]'
+    await callTool($, { tool: 'Bash', command: 'git checkout -b next-change' })
+    await clock.advance(1000)
+    state.files.set(`${STORE}/openspec/changes/next-change/proposal.md`, '## Why\n')
+    state.prsAt[`${SERVICE} next-change`] = pullRequest('svc', 16, 'OPEN', 'develop')
+    await $.command.run(typed('opsx:apply', 'next-change'))
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #16 open → develop ↗')
     await ui.unmount()
   })
 
