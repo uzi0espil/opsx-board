@@ -414,9 +414,9 @@ async function commonDirOf($: Engine, top: string): Promise<string | undefined> 
  * repository.
  */
 async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
-  const { change, source, isTakenUp: flag } = await read($, bindingAtom)
-  // A binding from before the flag: one the session made itself.
-  const isTakenUp = flag ?? (source !== undefined && source !== 'list')
+  const binding = await read($, bindingAtom)
+  const { change } = binding
+  const isTakenUp = isTakenUpIn(binding)
   if (change === undefined) {
     return false
   }
@@ -433,13 +433,23 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
   const at = own !== undefined && samePath(own.repo, found.repo) ? own : found
   // A branch of the session's, or the one of this work, that names the change: the session works on it.
   const isNamed = [own?.branch, at.branch].some(name => name !== undefined && changeFromBranch(name, [change]) !== undefined)
-  if (isTakenUp !== true && !(isNamed && (await takeUp($, change)))) {
+  if (!isTakenUp && !(isNamed && (await takeUp($, change)))) {
     return false
   }
   if (at.branch === undefined || at.isDefault) {
     return false
   }
   const branch = at.branch
+  // A branch that names another active change, or that this session lists for another change, is
+  // that change's: the session moved on to this one before it left the branch.
+  const others = (await activeChanges($, root)).filter(name => name !== change)
+  const ownRepos = await read($, reposAtom)
+  const isElsewhere = Object.entries(ownRepos).some(
+    ([other, items]) => other !== change && items.some(item => samePath(item.repo, at.repo) && item.branch === branch),
+  )
+  if (isElsewhere || changeFromBranch(branch, others) !== undefined) {
+    return false
+  }
   const snap = await read($, snapshotAtom)
   const shown = snap?.change === change ? snap : undefined
   const withPr = shown?.repoPrs?.find(item => samePath(item.repo, at.repo))
@@ -460,6 +470,9 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
 
   return true
 }
+
+/** Whether the session took its change up; a binding from before the flag, when the session made it. */
+const isTakenUpIn = (binding: Binding): boolean => binding.isTakenUp ?? (binding.source !== undefined && binding.source !== 'list')
 
 /** The workflow commands that carry the bound change on, also when they name none. */
 const CARRYING_ON = ['opsx:continue', 'opsx:update', 'opsx:apply', 'opsx:verify', 'opsx:sync', 'opsx:archive']
@@ -660,7 +673,7 @@ async function bind($: Engine, change: string, source: BindingSource, isTaking =
     ...b,
     change,
     source,
-    isTakenUp: isTaking || (b.change === change && b.isTakenUp === true),
+    isTakenUp: isTaking || (b.change === change && isTakenUpIn(b)),
     candidates: [],
     candidateInfo: undefined,
     query: undefined,

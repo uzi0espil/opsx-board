@@ -68,7 +68,8 @@ async function prHostOf(io: Io, cwd: string, host: string | undefined, now: numb
  * code repository of a store's change. Its remote must be on github.com, gitlab.com, or one of
  * `trusted`, the hosts of the folders the board trusts, at every read: the board asks no CLI
  * about a host that a repository it did not open names, and drops what it read there before.
- * Which CLI reads the host is found again when `isHostDue`. A host or a pull request that cannot be read now keeps the one read before, so
+ * Which CLI reads the host is found again when `isHostDue`. While the remote cannot be read, what
+ * was read before stays, and no CLI runs. A host or a pull request that cannot be read now keeps the one read before, so
  * one failed read loses neither.
  */
 export async function readBranchPullRequest(
@@ -81,7 +82,11 @@ export async function readBranchPullRequest(
   const io = ioOf($)
   // The remote, at every read: it may have moved. What CLI reads it, only when due.
   const name = await originHost(io, dir)
-  if (name !== undefined && name !== 'github.com' && name !== 'gitlab.com' && !options.trusted.includes(name)) {
+  if (name === undefined) {
+    // No remote to check now: what was read before stays, and no CLI asks.
+    return previous === undefined ? { host: 'none' } : previous.pr === undefined ? { host: previous.host } : { host: previous.host, pr: previous.pr }
+  }
+  if (name !== 'github.com' && name !== 'gitlab.com' && !options.trusted.includes(name)) {
     return { host: 'none' }
   }
   const fresh = options.isHostDue || previous === undefined ? await prHostOf(io, dir, name, options.now) : previous.host

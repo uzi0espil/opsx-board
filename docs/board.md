@@ -271,8 +271,8 @@ branch it merges into, or the branch that has none yet, and counts the merged on
 ·  web   no merge request yet · csv-export
 ```
 
-The stage is done once every pull request is merged. Once the change is archived, no new pull
-request is to come: while none is open, the stage shows `◐` when some are merged, else `–`. A repository is one of the
+The stage is done once every pull request is merged. Once the change is archived and no pull
+request is open, the stage shows `◐` when some are merged, else `–`. A repository is one of the
 change's when it is another repository than the one that holds the change, its worktree is on a
 branch of its own, the session took the change up, and one of these holds:
 
@@ -285,7 +285,9 @@ takes the bound one up when it carries that change on: continue, update, apply, 
 archive. `/opsx:explore` only reads a change, and propose, new, or a design command may start
 other work. A change that the pane shows only as the only active one, such as the one change of
 a store, takes none of the session's repositories until then: the session may work on something
-else.
+else. A branch that names another active change, or that the session worked on for another
+change, is none of this one's: a session that moves on to the next change before it leaves the
+branch of the last one does not mix their pull requests.
 
 A branch of its own is any branch but the default branch that git knows for the repository
 (`main` or `master` while it knows none), and not a detached HEAD. The board finds a pull request

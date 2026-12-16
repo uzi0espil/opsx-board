@@ -3317,11 +3317,15 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await rowText(ui, 'pr:web')).toBe('·  web   !5 open → main ↗')
 
-    // A read of the remote fails once: the row keeps its host and its words.
+    // A read of the remote fails once: the row keeps its host and its words, and no CLI asks
+    // while the board cannot check the remote's host.
     state.remotes[WEB_WORKTREE] = ''
+    const glabRuns = () => state.runsAt.filter(run => run.startsWith(`${WEB_WORKTREE}: glab`)).length
+    const asked = glabRuns()
     await callTool($, { tool: 'Bash', command: 'git push' })
     await clock.advance(1000)
     expect(state.runsAt).toContain(`${WEB_WORKTREE}: git remote get-url origin`)
+    expect(glabRuns()).toBe(asked)
     expect(await rowText(ui, 'pr:web')).toBe('·  web   !5 open → main ↗')
 
     // The worktree is removed, and the merge request merged: the board reads it in the main folder.
@@ -3544,6 +3548,49 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #3 closed → develop ↗')
     await clock.advance(8000)
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('a session that moves on to the next change before it leaves the last one’s branch does not mix their pull requests', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    on('command.run', () => ({ text: '' }))
+    on('tool.call', { tool: 'Bash' }, () => ({ result: '' }))
+    state.files.set(`${STORE}/openspec/changes/other-change/proposal.md`, '## Why\n')
+    // A branch whose name tells no change.
+    state.branches[SERVICE] = 'wip-csv'
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+
+    // The next change, still on the last one's branch: its pull request is none of the new change's.
+    await $.command.run(typed('opsx:apply', 'other-change'))
+    await clock.advance(1000)
+    expect(await ui.find({ key: 'pr:svc' })).toBeUndefined()
+    state.branches[SERVICE] = 'other-change'
+    state.prsAt[`${SERVICE} other-change`] = pullRequest('svc', 14, 'OPEN', 'develop')
+    await callTool($, { tool: 'Bash', command: 'git checkout -b other-change' })
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #14 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('a branch that names another active change is none of the bound change’s', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    on('command.run', () => ({ text: '' }))
+    state.files.set(`${STORE}/openspec/changes/other-change/proposal.md`, '## Why\n')
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'other-change'))
+    await callTool($, { tool: 'Write', file_path: `${WEB}/src/app.ts`, content: 'y\n' })
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'pr:svc' })).toBeUndefined()
+    expect(await ui.find({ key: 'pr:web' })).toBeUndefined()
     await ui.unmount()
   })
 
