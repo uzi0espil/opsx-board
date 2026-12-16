@@ -4,7 +4,7 @@
 // list, and one file per session, so parallel sessions never write the same file.
 import type { EngineInterface, ModelUsage } from 'claude-code'
 
-import type { AgentRun, Others, Usage } from '../types'
+import type { AgentRun, Others, Usage, WorkRepo } from '../types'
 
 type Engine = EngineInterface
 
@@ -64,6 +64,51 @@ export type LedgerFile = {
   updatedAt: number
   main: Record<string, Usage>
   agents: { id: string; type: string; group?: string; usage: Usage; totalTokens?: number }[]
+  /** The other repositories where the session works on the change, besides the one that holds it. */
+  repos?: WorkRepo[]
+}
+
+/** The repositories a ledger names, each with every field as the board writes it; any other entry is none. */
+export const reposOfLedger = (json: unknown): WorkRepo[] =>
+  (Array.isArray(json) ? json : []).flatMap((item: unknown): WorkRepo[] => {
+    if (typeof item !== 'object' || item === null) {
+      return []
+    }
+    const { repo, dir, name, branch, at, hasPr } = item as Record<string, unknown>
+    const isText = (value: unknown): value is string => typeof value === 'string' && value !== '' && !/[\r\n]/.test(value)
+
+    return isText(repo) && isText(dir) && isText(name) && isText(branch) && typeof at === 'number' && Number.isFinite(at)
+      ? [{ repo, dir, name, branch, at, ...(hasPr === true ? { hasPr } : {}) }]
+      : []
+  })
+
+/**
+ * One list of repositories from this session's and the other sessions': each repository once, by
+ * the folder git shares across its worktrees. The first branch named with an open or merged pull
+ * request counts, so every session of the change shows the same one; else this session's own
+ * entry, else the newest. `isClosed`: a branch whose pull request this session read closed since
+ * a session named it, which gives way.
+ */
+export const mergeRepos = (
+  mine: readonly WorkRepo[],
+  theirs: readonly WorkRepo[],
+  isSame: (a: string, b: string) => boolean,
+  isClosed: (item: WorkRepo) => boolean = () => false,
+): WorkRepo[] => {
+  const all = [...mine, ...theirs]
+  const merged: WorkRepo[] = []
+  for (const item of all) {
+    if (merged.some(known => isSame(known.repo, item.repo))) {
+      continue
+    }
+    const same = all.filter(other => isSame(other.repo, item.repo))
+    const withPr = same.filter(other => other.hasPr === true && !isClosed(other)).sort((a, b) => a.at - b.at)[0]
+    const own = mine.find(other => isSame(other.repo, item.repo))
+    const newest = [...same].sort((a, b) => b.at - a.at)[0]
+    merged.push(withPr ?? own ?? newest ?? item)
+  }
+
+  return merged
 }
 
 // A change, a session, and a project name a folder or a file under the board's folder, and nothing else.
@@ -145,12 +190,13 @@ export async function claimOldLedgers($: Engine, home: string, dir: string, chan
 }
 
 /**
- * Sums the ledgers other sessions of the project wrote for `change`, and names the project's
- * changes that other sessions work on now. `root` is the project's ledger folder (`projectLedgers`).
+ * Sums the ledgers other sessions of the project wrote for `change`, with the repositories they
+ * name, and names the project's changes that other sessions work on now. `root` is the
+ * project's ledger folder (`projectLedgers`).
  */
 export async function readOthers($: Engine, root: string, change: string | undefined, sessionId: string): Promise<Others> {
   const now = await $.clock.now()
-  const others: Others = { usage: zeroUsage(), sessions: 0, activeChanges: [], phases: [] }
+  const others: Others = { usage: zeroUsage(), sessions: 0, activeChanges: [], phases: [], repos: [], change }
   const phases = new Set<string>()
   const folders = await $.fs.list(root).catch(() => [])
   for (const folder of folders) {
@@ -176,6 +222,7 @@ export async function readOthers($: Engine, root: string, change: string | undef
           )
           others.usage = addUsage(others.usage, addUsage(sumPhases(parsed.main), agents))
           others.sessions += 1
+          others.repos = [...(others.repos ?? []), ...reposOfLedger(parsed.repos)]
           for (const [phase, usage] of Object.entries(parsed.main)) {
             if (tokensOf(usage) > 0) {
               phases.add(phase)

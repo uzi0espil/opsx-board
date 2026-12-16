@@ -143,6 +143,18 @@ export async function gitCommonDir($: Engine, dir: string): Promise<string | und
   return /^([A-Za-z]:)?[\\/]/.test(path) ? path : joinPath(dir, path)
 }
 
+/**
+ * The name of a repository, from the folder that git shares across its worktrees: `api` for
+ * `/dev/api/.git`, for `/dev/api.git` of a bare repository, and for `/dev/api/.bare`.
+ */
+export const repositoryName = (commonDir: string): string => {
+  const parts = commonDir.replace(/\\/g, '/').replace(/\/+$/, '').split('/')
+  const last = parts.at(-1) ?? ''
+  const name = (last.startsWith('.') && parts.length > 1 ? (parts.at(-2) ?? last) : last).replace(/\.git$/, '')
+
+  return name === '' ? last : name
+}
+
 /** A relative path joined to a folder, with `.` and `..` folded. */
 export const joinPath = (dir: string, relative: string): string => {
   const parts: string[] = []

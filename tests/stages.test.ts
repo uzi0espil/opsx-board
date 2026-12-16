@@ -79,6 +79,35 @@ describe('stages', () => {
     expect(nextStep(flowOf(snapshot({ archivedAs: '2026-11-11-csv-export', isPlanningComplete: true }), LIVE, [], 0))).toBeUndefined()
   })
 
+  test('pull requests in several repositories: the merged ones count, and an archived change awaits none', () => {
+    const repo = (name: string, state?: string, host: 'github' | 'gitlab' = 'github') => ({
+      repo: `/${name}/.git`,
+      dir: `/${name}`,
+      name,
+      branch: 'csv-export',
+      at: 1,
+      host,
+      ...(state === undefined ? {} : { pr: { number: 1, state, url: `https://example.com/${name}/1` } }),
+    })
+    const prOf = (fields: Partial<Snapshot>) => {
+      const stage = stagesOf(snapshot({ prHost: 'github', ...fields }), LIVE, [], 0).find(item => item.key === 'pr')
+
+      return [stage?.state, stage?.note, stage?.isInReview, stage?.label]
+    }
+    // The repository that holds the change has no pull request yet; on its default branch it needs none.
+    expect(prOf({ repoPrs: [repo('api', 'MERGED'), repo('web')] })).toEqual(['active', '1/3 merged', false, 'PR'])
+    expect(prOf({ isRepoOnDefault: true, repoPrs: [repo('api', 'MERGED'), repo('web')] })).toEqual(['active', '1/2 merged', false, 'PR'])
+    expect(prOf({ isRepoOnDefault: true, repoPrs: [repo('api', 'OPEN'), repo('web')] })).toEqual(['active', '0/2 merged', true, 'PR'])
+    expect(prOf({ isRepoOnDefault: true, repoPrs: [repo('api'), repo('web')] })).toEqual(['pending', '0/2 merged', false, 'PR'])
+    expect(prOf({ isRepoOnDefault: true, repoPrs: [repo('api', 'MERGED'), repo('web', 'MERGED')] })).toEqual(['done', '2/2 merged', false, 'PR'])
+    expect(prOf({ isRepoOnDefault: true, repoPrs: [repo('api', 'MERGED'), repo('web', 'CLOSED')] })).toEqual(['partial', '1/2 merged', false, 'PR'])
+    // Archived, no pull request is to come.
+    expect(prOf({ archivedAs: '2026-12-16-csv-export', isRepoOnDefault: true, repoPrs: [repo('api', 'MERGED'), repo('web')] })).toEqual(['partial', '1/2 merged', false, 'PR'])
+    expect(prOf({ archivedAs: '2026-12-16-csv-export', isRepoOnDefault: true, repoPrs: [repo('api'), repo('web')] })).toEqual(['na', '0/2 merged', false, 'PR'])
+    // A store without a host, and code repositories on GitLab: the stage takes their words.
+    expect(prOf({ prHost: 'none', repoPrs: [repo('api', 'OPEN', 'gitlab')] })).toEqual(['active', '0/1 merged', true, 'MR'])
+  })
+
   test('the status line names the next step without the change it begins with', () => {
     const step = (text: string) => ({ text, why: '' })
     expect(nextNote(step('/opsx:verify csv-export'), 'csv-export')).toBe('next /opsx:verify')

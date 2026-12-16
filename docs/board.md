@@ -124,8 +124,10 @@ as the folder holds it. These rules keep it to that case:
   refused counts not. A subagent may work in a worktree of its own.
 - When the session moves to another folder, or the root moves, those folders count no longer.
 
-The branch, the commits, and the pull request come from the repository of the folder that holds
-the change: the store, for a change in a store.
+The branch and the commits come from the repository of the folder that holds the change: the
+store, for a change in a store. The PR stage shows the pull request of that repository, and of
+each other repository where the change's sessions work: see
+[Pull requests in several repositories](#pull-requests-in-several-repositories).
 
 ## Stages
 
@@ -253,7 +255,64 @@ after it, so it never holds Next back. An open pull request counts as a review t
 Verify shows done. Without the CLI of the repository's host, `gh` for GitHub or `glab` for
 GitLab, or in a repository on another host, the board cannot see a pull request, and it shows no
 PR stage. A change merged into the main branch and not archived finds the pull request of the
-last commit that changed its folder.
+last commit that changed its folder. The row names the branch the pull request merges into:
+`#227 open → main`.
+
+### Pull requests in several repositories
+
+A change can have work in more than one repository, such as a change of a store with code in two
+service repositories. The PR stage then lists each repository with its pull request and the
+branch it merges into, or the branch that has none yet, and counts the merged ones:
+
+```text
+▶  PR      1/3 merged
+·  specs #7 merged → main ↗
+·  api   #12 open → develop ↗
+·  web   no merge request yet · csv-export
+```
+
+The stage is done once every pull request is merged. Once the change is archived and no pull
+request is open, the stage shows `◐` when some are merged, else `–`. A repository is one of the
+change's when it is another repository than the one that holds the change, its worktree is on a
+branch of its own, the session took the change up, and one of these holds:
+
+- The session works in it: its folder is in that repository.
+- The session, or one of its subagents, writes a file in it with Edit, Write, or NotebookEdit.
+
+The session takes a change up when it pins or picks it, names it in a workflow command, creates
+it, writes one of its files, or works on a branch that names it. A command that names no change
+takes the bound one up when it carries that change on: continue, update, apply, verify, sync, or
+archive. `/opsx:explore` only reads a change, and propose, new, or a design command may start
+other work. A change that the pane shows only as the only active one, such as the one change of
+a store, takes none of the session's repositories until then: the session may work on something
+else. In the other repositories, a branch that names another active change, or that the session
+last worked on there for another change, is none of this one's, unless its name tells this
+change: a session that moves on to the next change before it leaves the branch of the last one
+does not file the last one's pull request under the next.
+
+A branch of its own is any branch but the default branch that git knows for the repository
+(`main` or `master` while it knows none), and not a detached HEAD. The board finds a pull request
+by the branch it comes from, so a team that merges features into `develop`, or into another
+feature branch, sees its pull requests too. In the session's own repository, the branch is the
+one of the session's folder: a subagent's worktree there adds no branch of its own.
+
+A repository keeps the first branch of the change that has an open or merged pull request, in
+every session of the change: a later branch, such as an unrelated fix that a session moves on
+to, is none of the change's. A branch without a pull request, or with a closed one, gives way to
+the next one. An archived change takes no more repositories, and the board looks for a pull
+request it has none of only on a command such as `gh pr create` or `glab mr create`.
+
+The repository that holds the change counts as the others do. On its default branch without a
+pull request, such as a store whose changes go straight to `main`, it shows no row and needs none.
+
+Each session names the repositories of the change in its ledger, so every session of the change
+shows them, also one in the store's own checkout. Once a worktree is removed, the board reads its
+pull request in the repository's main folder; a repository with neither shows no row. The board
+asks `gh` or `glab` only about a repository on github.com, gitlab.com, or the host of the
+session's or the store's own remote, so a repository on another host shows no row, also once its
+remote moves there. One without
+`gh` or `glab` shows none either. A repository that a session wrote in by mistake, on a branch of
+its own, stays listed for the change.
 
 ## Progress report tool
 

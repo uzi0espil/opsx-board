@@ -29,7 +29,8 @@ import {
   tableCells,
 } from '../hooks/parse'
 import { planItems } from '../hooks/providers'
-import { ancestors, joinPath, rootOfContext, samePath } from '../hooks/roots'
+import { mergeRepos, reposOfLedger } from '../hooks/ledger'
+import { ancestors, joinPath, repositoryName, rootOfContext, samePath } from '../hooks/roots'
 import { findMarker, itemBlock } from '../hooks/providers/file'
 import { readHints } from '../hooks/schema'
 import { wrapWords } from '../hooks/ui'
@@ -269,6 +270,23 @@ describe('parse', () => {
     expect(isNetworkPath('//nas/dev/shop')).toBe(true)
     expect(isNetworkPath('/dev/shop')).toBe(false)
     expect(isNetworkPath('C:\\dev\\shop')).toBe(false)
+  })
+
+  test('the name of a repository, and the repositories of a ledger, each once', async () => {
+    expect(['/dev/api/.git', '/dev/api.git', '/dev/api/.bare', 'C:\\dev\\api\\.git', '/dev/api/.git/'].map(repositoryName)).toEqual(['api', 'api', 'api', 'api', 'api'])
+    const api = { repo: '/dev/api/.git', dir: '/dev/api', name: 'api', branch: 'csv-export', at: 2 }
+    const web = { repo: '/dev/web/.git', dir: '/dev/web', name: 'web', branch: 'csv-export', at: 1 }
+    // An entry without every field, or with a line break, is none.
+    expect(reposOfLedger([api, { ...web, at: '1' }, { ...web, branch: 'a\nb' }, { ...web, dir: '' }, null, 'api'])).toEqual([api])
+    expect(reposOfLedger(undefined)).toEqual([])
+    expect(reposOfLedger([{ ...api, hasPr: true }, { ...web, hasPr: 'yes' }])).toEqual([{ ...api, hasPr: true }, web])
+    // The session's own entry, else the newest; a branch with a pull request before both, the first one named.
+    const older = { ...api, branch: 'old', at: 1 }
+    const newer = { ...web, branch: 'new', at: 5 }
+    expect(mergeRepos([api], [older, web, newer], samePath)).toEqual([api, newer])
+    const firstPr = { ...api, branch: 'first', at: 1, hasPr: true }
+    const laterPr = { ...api, branch: 'later', at: 3, hasPr: true }
+    expect(mergeRepos([api], [laterPr, firstPr], samePath)).toEqual([firstPr])
   })
 
   test('the first argument of a command that takes a change, and the names that complete it', async () => {

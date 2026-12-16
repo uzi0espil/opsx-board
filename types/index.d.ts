@@ -212,10 +212,11 @@ export type Commit = {
 
 /**
  * A pull request, or a GitLab merge request: `number` is its `iid` there, and `state` is `OPEN`,
- * `MERGED`, or `CLOSED` on both hosts. `closes`: the issues the pull request closes, when the
- * hints ask for them.
+ * `MERGED`, or `CLOSED` on both hosts. `base`: the branch it merges into, such as `main`, or
+ * `develop` for a team that merges features there. `closes`: the issues the pull request
+ * closes, when the hints ask for them.
  */
-export type PullRequest = { number: number; state: string; url: string; closes?: IssueRef[] }
+export type PullRequest = { number: number; state: string; url: string; base?: string; closes?: IssueRef[] }
 
 /**
  * The host whose pull requests the board reads: `github` with `gh`, `gitlab` with `glab`, where
@@ -223,6 +224,19 @@ export type PullRequest = { number: number; state: string; url: string; closes?:
  * is on neither host, or the host's CLI is not installed.
  */
 export type PrHost = 'github' | 'gitlab' | 'none'
+
+/**
+ * A repository of a change besides the one that holds it, such as a code repository of a store's
+ * change: one where a session of the change works on a branch of its own. `repo`: the folder
+ * that git shares across the repository's worktrees, which tells repositories apart. `dir`: the
+ * worktree of that work, where `gh` or `glab` runs. `name`: the repository's folder name. `at`:
+ * when a session first saw the work on that branch. `hasPr`: the session read an open or merged
+ * pull request of the branch.
+ */
+export type WorkRepo = { repo: string; dir: string; name: string; branch: string; at: number; hasPr?: boolean }
+
+/** A repository of a change with its host, and the pull request of its branch once one exists. */
+export type RepoPr = WorkRepo & { host: PrHost; pr?: PullRequest }
 
 /**
  * The OpenSpec root of the session's folder, as `openspec context --json` resolves it:
@@ -277,6 +291,14 @@ export type Snapshot = {
    * Optional: a snapshot written before this field existed survives a hot reload.
    */
   prHost?: PrHost
+  /**
+   * The other repositories of the change and their pull requests, when the change has any;
+   * `repoName` then names the repository that holds the change, and `isRepoOnDefault` tells
+   * whether its folder is on its default branch, where the change may need no pull request.
+   */
+  repoPrs?: RepoPr[]
+  repoName?: string
+  isRepoOnDefault?: boolean
   refreshedAt: number
   warnings: string[]
 }
@@ -365,6 +387,13 @@ export type BindingSource = 'command' | 'pinned' | 'list' | 'branch' | 'pick' | 
 export type Binding = {
   change?: string
   source?: BindingSource
+  /**
+   * The session took the change up: it pinned, picked, or created it, named it in a workflow
+   * command other than explore, ran one that carries it on while it was bound, wrote a file of
+   * it, or its branch names it. A change bound only as the only active one, and not taken up, may
+   * be none of the session's work.
+   */
+  isTakenUp?: boolean
   candidates: string[]
   /** What the picker shows of each candidate: its tasks done and in all, and when it was last touched. */
   candidateInfo?: Record<string, CandidateInfo>
@@ -374,8 +403,12 @@ export type Binding = {
 
 export type CandidateInfo = { done: number; total: number; touchedAt: number }
 
-/** The other sessions of the bound change: their tokens, their count, and the phases they spent tokens in. */
-export type Others = { usage: Usage; sessions: number; activeChanges: string[]; phases?: string[] }
+/**
+ * The other sessions of the bound change: their tokens, their count, the phases they spent
+ * tokens in, and the repositories where they work on the change. `change`: the change they were
+ * read for.
+ */
+export type Others = { usage: Usage; sessions: number; activeChanges: string[]; phases?: string[]; repos?: WorkRepo[]; change?: string }
 
 export type SessionFigures = { contextPercent?: number; costUsd?: number }
 
@@ -402,6 +435,8 @@ declare module 'claude-code' {
       hints: BoardHints | null
       /** The OpenSpec root of the session's folder, once resolved. */
       root: OpenSpecRoot | null
+      /** Per change: the other repositories where this session works on it. */
+      repos: { [change: string]: WorkRepo[] }
     }
   }
 }

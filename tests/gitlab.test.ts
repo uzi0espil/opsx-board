@@ -11,6 +11,9 @@ describe('GitLab merge requests', () => {
     expect(states).toEqual(['OPEN', 'OPEN', 'MERGED', 'CLOSED'])
     // The number is the iid that the page shows, not the id of the instance.
     expect(fromMergeRequest({ iid: 12, id: 9001, state: 'opened', web_url: page })).toEqual({ number: 12, state: 'OPEN', url: page })
+    // The branch it merges into, when the API names one.
+    expect(fromMergeRequest({ iid: 12, state: 'opened', web_url: page, target_branch: 'develop' })?.base).toBe('develop')
+    expect(fromMergeRequest({ iid: 12, state: 'opened', web_url: page, target_branch: 7 })?.base).toBeUndefined()
   })
 
   test('anything else is no merge request', async () => {

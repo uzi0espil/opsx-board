@@ -6,22 +6,32 @@ import type { CommitRef, Io, PrHostReader } from './base'
 
 const isMainBranch = (branch: string): boolean => branch === 'main' || branch === 'HEAD'
 
+/** A pull request as `gh` gives it: the branch it merges into is `baseRefName`. */
+type GhPullRequest = { number: number; state: string; url: string; baseRefName?: unknown }
+
+const fromGh = (found: GhPullRequest): PullRequest => ({
+  number: found.number,
+  state: found.state,
+  url: found.url,
+  ...(typeof found.baseRefName === 'string' && found.baseRefName !== '' ? { base: found.baseRefName } : {}),
+})
+
 /** The pull request of a branch; with `withCloses`, also the issues it closes. */
 async function branchPullRequest(io: Io, cwd: string, branch: string, withCloses: boolean): Promise<PullRequest | undefined> {
   if (isMainBranch(branch)) {
     return undefined
   }
-  const fields = withCloses ? 'number,state,url,closingIssuesReferences' : 'number,state,url'
+  const fields = withCloses ? 'number,state,url,baseRefName,closingIssuesReferences' : 'number,state,url,baseRefName'
   const ran = await runGh(io, ['pr', 'list', '--head', branch, '--state', 'all', '--json', fields, '--limit', '1'], cwd)
   if (ran?.exitCode !== 0) {
     return undefined
   }
   try {
-    const found = (JSON.parse(ran.stdout) as (PullRequest & { closingIssuesReferences?: unknown })[])[0]
+    const found = (JSON.parse(ran.stdout) as (GhPullRequest & { closingIssuesReferences?: unknown })[])[0]
     if (found === undefined) {
       return undefined
     }
-    const pr: PullRequest = { number: found.number, state: found.state, url: found.url }
+    const pr = fromGh(found)
 
     return withCloses ? { ...pr, closes: closingRefs(found.closingIssuesReferences) } : pr
   } catch {
@@ -37,13 +47,11 @@ async function pullRequestHolding(io: Io, cwd: string, branch: string, hash: str
   if (isMainBranch(branch)) {
     return undefined
   }
-  const ran = await runGh(io, ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,url,commits', '--limit', '1'], cwd)
+  const ran = await runGh(io, ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,url,baseRefName,commits', '--limit', '1'], cwd)
   try {
-    const found = ran?.exitCode === 0 ? (JSON.parse(ran.stdout) as (PullRequest & { commits?: { oid?: unknown }[] })[])[0] : undefined
+    const found = ran?.exitCode === 0 ? (JSON.parse(ran.stdout) as (GhPullRequest & { commits?: { oid?: unknown }[] })[])[0] : undefined
 
-    return found !== undefined && (found.commits ?? []).some(commit => commit.oid === hash)
-      ? { number: found.number, state: found.state, url: found.url }
-      : undefined
+    return found !== undefined && (found.commits ?? []).some(commit => commit.oid === hash) ? fromGh(found) : undefined
   } catch {
     return undefined
   }
@@ -68,9 +76,9 @@ async function viewPullRequest(io: Io, cwd: string, number: number): Promise<Pul
   if (!Number.isSafeInteger(number) || number < 1) {
     return undefined
   }
-  const ran = await runGh(io, ['pr', 'view', String(number), '--json', 'number,state,url'], cwd)
+  const ran = await runGh(io, ['pr', 'view', String(number), '--json', 'number,state,url,baseRefName'], cwd)
   try {
-    return ran?.exitCode === 0 ? (JSON.parse(ran.stdout) as PullRequest) : undefined
+    return ran?.exitCode === 0 ? fromGh(JSON.parse(ran.stdout) as GhPullRequest) : undefined
   } catch {
     return undefined
   }
