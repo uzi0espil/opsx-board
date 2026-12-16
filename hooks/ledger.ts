@@ -86,9 +86,15 @@ export const reposOfLedger = (json: unknown): WorkRepo[] =>
  * One list of repositories from this session's and the other sessions': each repository once, by
  * the folder git shares across its worktrees. The first branch named with an open or merged pull
  * request counts, so every session of the change shows the same one; else this session's own
- * entry, else the newest.
+ * entry, else the newest. `isClosed`: a branch whose pull request this session read closed since
+ * a session named it, which gives way.
  */
-export const mergeRepos = (mine: readonly WorkRepo[], theirs: readonly WorkRepo[], isSame: (a: string, b: string) => boolean): WorkRepo[] => {
+export const mergeRepos = (
+  mine: readonly WorkRepo[],
+  theirs: readonly WorkRepo[],
+  isSame: (a: string, b: string) => boolean,
+  isClosed: (item: WorkRepo) => boolean = () => false,
+): WorkRepo[] => {
   const all = [...mine, ...theirs]
   const merged: WorkRepo[] = []
   for (const item of all) {
@@ -96,7 +102,7 @@ export const mergeRepos = (mine: readonly WorkRepo[], theirs: readonly WorkRepo[
       continue
     }
     const same = all.filter(other => isSame(other.repo, item.repo))
-    const withPr = same.filter(other => other.hasPr === true).sort((a, b) => a.at - b.at)[0]
+    const withPr = same.filter(other => other.hasPr === true && !isClosed(other)).sort((a, b) => a.at - b.at)[0]
     const own = mine.find(other => isSame(other.repo, item.repo))
     const newest = [...same].sort((a, b) => b.at - a.at)[0]
     merged.push(withPr ?? own ?? newest ?? item)

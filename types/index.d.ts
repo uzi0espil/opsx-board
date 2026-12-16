@@ -387,6 +387,12 @@ export type BindingSource = 'command' | 'pinned' | 'list' | 'branch' | 'pick' | 
 export type Binding = {
   change?: string
   source?: BindingSource
+  /**
+   * The session took the change up: it pinned, picked, or created it, named it in a workflow
+   * command or ran one while it was bound, wrote a file of it, or its branch names it. A change
+   * bound only as the only active one, and not taken up, may be none of the session's work.
+   */
+  isTakenUp?: boolean
   candidates: string[]
   /** What the picker shows of each candidate: its tasks done and in all, and when it was last touched. */
   candidateInfo?: Record<string, CandidateInfo>

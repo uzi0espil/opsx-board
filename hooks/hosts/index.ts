@@ -65,10 +65,10 @@ async function prHostOf(io: Io, cwd: string, host: string | undefined, now: numb
 
 /**
  * The host of another repository of a change, and the pull request of its branch, such as a
- * code repository of a store's change. The host is read again when `isHostDue`. It must be
- * github.com, gitlab.com, or one of `trusted`, the hosts of the folders the board trusts: the
- * board asks no CLI about a host that a repository it did not open names, and drops what it read
- * there before. A host or a pull request that cannot be read now keeps the one read before, so
+ * code repository of a store's change. Its remote must be on github.com, gitlab.com, or one of
+ * `trusted`, the hosts of the folders the board trusts, at every read: the board asks no CLI
+ * about a host that a repository it did not open names, and drops what it read there before.
+ * Which CLI reads the host is found again when `isHostDue`. A host or a pull request that cannot be read now keeps the one read before, so
  * one failed read loses neither.
  */
 export async function readBranchPullRequest(
@@ -79,14 +79,12 @@ export async function readBranchPullRequest(
   options: { isHostDue: boolean; trusted: readonly string[]; now: number },
 ): Promise<{ host: PrHost; pr?: PullRequest }> {
   const io = ioOf($)
-  let fresh = previous?.host ?? 'none'
-  if (options.isHostDue || previous === undefined) {
-    const name = await originHost(io, dir)
-    if (name !== undefined && name !== 'github.com' && name !== 'gitlab.com' && !options.trusted.includes(name)) {
-      return { host: 'none' }
-    }
-    fresh = await prHostOf(io, dir, name, options.now)
+  // The remote, at every read: it may have moved. What CLI reads it, only when due.
+  const name = await originHost(io, dir)
+  if (name !== undefined && name !== 'github.com' && name !== 'gitlab.com' && !options.trusted.includes(name)) {
+    return { host: 'none' }
   }
+  const fresh = options.isHostDue || previous === undefined ? await prHostOf(io, dir, name, options.now) : previous.host
   const host = fresh === 'none' && previous !== undefined ? previous.host : fresh
   const reader = hostNamed(host)
   const pr = (reader === undefined ? undefined : await reader.ofBranch(io, dir, branch, false)) ?? previous?.pr

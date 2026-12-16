@@ -142,6 +142,8 @@ let rootGeneration = 0
 // across the worktrees of each worktree, read again once GIT_MS old, or after a git command.
 const repoCache = new Map<string, { at: number; found: Promise<RepoAt | undefined> }>()
 const commonDirs = new Map<string, { at: number; found: Promise<string | undefined> }>()
+// The branches of the change's repositories whose pull request this session read closed.
+const closedReads: { repo: string; branch: string }[] = []
 // The changes whose old, shared ledgers this session has already looked for.
 const claimedChanges = new Set<string>()
 let lastSignature = ''
@@ -407,12 +409,13 @@ async function commonDirOf($: Engine, top: string): Promise<string | undefined> 
  * session's own repository counts with the branch of the session's folder, so a subagent's
  * worktree of it adds no branch of its own. A repository whose branch has an open or merged pull
  * request keeps that branch: work on another branch later, such as an unrelated fix, is none of
- * the change's. Only a change the session took up counts: one it binds only as the store's only
- * active change may be none of its work. An archived change takes no repository.
+ * the change's. Only a change the session took up counts (see `Binding.isTakenUp`): one it binds
+ * only as the store's only active change may be none of its work. An archived change takes no
+ * repository.
  */
 async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
-  const { change, source } = await read($, bindingAtom)
-  if (change === undefined || source === 'list') {
+  const { change, isTakenUp } = await read($, bindingAtom)
+  if (change === undefined) {
     return false
   }
   const generation = rootGeneration
@@ -426,6 +429,11 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
     return false
   }
   const at = own !== undefined && samePath(own.repo, found.repo) ? own : found
+  // A branch of the session's, or the one of this work, that names the change: the session works on it.
+  const isNamed = [own?.branch, at.branch].some(name => name !== undefined && changeFromBranch(name, [change]) !== undefined)
+  if (isTakenUp !== true && !(isNamed && (await takeUp($, change)))) {
+    return false
+  }
   if (at.branch === undefined || at.isDefault) {
     return false
   }
@@ -440,15 +448,34 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
   if (listed.some(item => samePath(item.repo, at.repo) && item.branch === branch && samePath(item.dir, at.top))) {
     return false
   }
-  const now = await $.clock.now()
+  // The work on a branch began when the session first saw it there, also in another folder.
+  const since = listed.find(item => samePath(item.repo, at.repo) && item.branch === branch)?.at ?? (await $.clock.now())
   await update($, reposAtom, repos => ({
     ...repos,
-    [change]: [...(repos[change] ?? []).filter(item => !samePath(item.repo, at.repo)), { repo: at.repo, dir: at.top, name: at.name, branch, at: now }],
+    [change]: [...(repos[change] ?? []).filter(item => !samePath(item.repo, at.repo)), { repo: at.repo, dir: at.top, name: at.name, branch, at: since }],
   }))
   isLedgerDirty = true
 
   return true
 }
+
+/**
+ * Marks the bound change as taken up by the session, and says whether it was not before. The
+ * session's own repository then counts at once.
+ */
+async function takeUp($: Engine, change: string): Promise<boolean> {
+  const binding = await read($, bindingAtom)
+  if (binding.change !== change || binding.isTakenUp === true) {
+    return false
+  }
+  await update($, bindingAtom, b => (b.change === change ? { ...b, isTakenUp: true } : b))
+  $.clock.after(100, () => void refresh($, { isForced: true, isGit: true }))
+
+  return true
+}
+
+/** Whether this session read the pull request of a repository's branch closed. */
+const isReadClosed = (item: WorkRepo): boolean => closedReads.some(read => samePath(read.repo, item.repo) && read.branch === item.branch)
 
 /**
  * The other repositories of a change: this session's, then those that the ledgers of the
@@ -465,7 +492,7 @@ async function reposOfChange($: Engine, change: string, dir: string): Promise<Wo
     return []
   }
   const planning = await repositoryAt($, dir)
-  const merged = mergeRepos(mine, theirs, samePath).filter(item => planning === undefined || !samePath(item.repo, planning.repo))
+  const merged = mergeRepos(mine, theirs, samePath, isReadClosed).filter(item => planning === undefined || !samePath(item.repo, planning.repo))
   const exists = (folder: string) => $.fs.exists(folder).catch(() => false)
   const placed = await Promise.all(
     merged.map(async item => {
@@ -518,7 +545,7 @@ async function readRepoPrs(
   $: Engine,
   repos: readonly WorkRepo[],
   previous: readonly RepoPr[] | undefined,
-  options: { isHostDue: boolean; isAll: boolean; trusted: readonly string[]; now: number },
+  options: { isHostDue: boolean; isAll: boolean; isArchived: boolean; trusted: readonly string[]; now: number },
 ): Promise<RepoPr[]> {
   return Promise.all(
     repos.map(async repo => {
@@ -527,8 +554,19 @@ async function readRepoPrs(
       if (before !== undefined && (state === 'MERGED' || (state === 'CLOSED' && !options.isAll))) {
         return { ...repo, host: before.host, pr: before.pr }
       }
+      // An archived change awaits no new pull request.
+      if (before !== undefined && before.pr === undefined && options.isArchived) {
+        return { ...repo, host: before.host }
+      }
+      const read = { ...repo, ...(await readBranchPullRequest($, repo.dir, repo.branch, before, options)) }
+      const known = closedReads.findIndex(item => samePath(item.repo, repo.repo) && item.branch === repo.branch)
+      if (read.pr?.state === 'CLOSED' && known < 0) {
+        closedReads.push({ repo: repo.repo, branch: repo.branch })
+      } else if (read.pr !== undefined && read.pr.state !== 'CLOSED' && known >= 0) {
+        closedReads.splice(known, 1)
+      }
 
-      return { ...repo, ...(await readBranchPullRequest($, repo.dir, repo.branch, before, options)) }
+      return read
     }),
   )
 }
@@ -613,7 +651,15 @@ async function bind($: Engine, change: string, source: BindingSource): Promise<b
   if (!isChangeName(change)) {
     return false
   }
-  await update($, bindingAtom, b => ({ ...b, change, source, candidates: [], candidateInfo: undefined, query: undefined }))
+  await update($, bindingAtom, b => ({
+    ...b,
+    change,
+    source,
+    isTakenUp: source !== 'list' || (b.change === change && b.isTakenUp === true),
+    candidates: [],
+    candidateInfo: undefined,
+    query: undefined,
+  }))
   await update($, mainAtom, main => {
     const pre = main[PRE_CHANGE]
     if (pre === undefined) {
@@ -1045,7 +1091,7 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
       repos.length === 0
         ? undefined
         : isReposDue
-          ? await readRepoPrs($, repos, before, { isHostDue: isGitDue, isAll: request.isPr === true, trusted: await trustedHosts($, root), now })
+          ? await readRepoPrs($, repos, before, { isHostDue: isGitDue, isAll: request.isPr === true, isArchived, trusted: await trustedHosts($, root), now })
           : repos.flatMap(repo => {
               const read = readBefore(before, repo)
 
@@ -1053,8 +1099,6 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
             })
     if (isReposDue && repos.length > 0) {
       lastReposAt = now
-      // The ledger tells the other sessions which branches have a pull request.
-      isLedgerDirty ||= (await read($, reposAtom))[binding.change] !== undefined
     }
     const holder = repos.length === 0 ? undefined : await repositoryAt($, root)
     const repoName = repos.length === 0 ? undefined : (holder?.name ?? root.replace(/\\/g, '/').split('/').filter(Boolean).at(-1))
@@ -1072,6 +1116,10 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
       await update($, hintsAtom, () => collected.hints)
     }
     await update($, snapshotAtom, () => snap)
+    // The ledger tells the other sessions which branches have a pull request, from this snapshot.
+    if (isReposDue && repos.length > 0) {
+      isLedgerDirty ||= (await read($, reposAtom))[binding.change] !== undefined
+    }
     await announce($, previous, snap)
   } finally {
     isRefreshing = false
@@ -1127,8 +1175,12 @@ async function noteCommand($: Engine, name: string, args: string): Promise<void>
       await bind($, change, 'command')
     }
   }
-  // The command is for the change the session is bound to now, also when it named none.
+  // The command is for the change the session is bound to now, also when it named none: the
+  // session works on it. Explore only reads a change, for context.
   const { change: bound } = await read($, bindingAtom)
+  if (bound !== undefined && name !== 'opsx:explore') {
+    await takeUp($, bound)
+  }
   await update($, liveAtom, live => (live.command?.at === now ? { ...live, command: { ...live.command, change: bound } } : live))
   await openPane($)
   $.clock.after(100, () => void refresh($, { isForced: true, isGit: true }))
@@ -1176,6 +1228,7 @@ async function startSession($: Engine, dir: string): Promise<void> {
   progressCache.clear()
   repoCache.clear()
   commonDirs.clear()
+  closedReads.length = 0
   lastReposAt = 0
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
@@ -1456,6 +1509,10 @@ async function noteAgentResult($: Engine, result: AgentResult, isError: boolean)
  */
 async function bindOwnChange($: Engine, names: readonly string[], source: 'created' | 'written', dir?: string): Promise<boolean> {
   const binding = await read($, bindingAtom)
+  // A file of the bound change that the session writes: it works on the change.
+  if (binding.change !== undefined && names.includes(binding.change)) {
+    await takeUp($, binding.change)
+  }
   if (names.length === 0 || binding.source === 'pinned' || (source === 'written' && binding.change !== undefined)) {
     return false
   }

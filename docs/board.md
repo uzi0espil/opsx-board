@@ -271,18 +271,19 @@ branch it merges into, or the branch that has none yet, and counts the merged on
 ·  web   no merge request yet · csv-export
 ```
 
-The stage is done once every pull request is merged. Once the change is archived, no pull request
-is to come: the stage then shows `◐` when some are merged, else `–`. A repository is one of the
+The stage is done once every pull request is merged. Once the change is archived, no new pull
+request is to come: while none is open, the stage shows `◐` when some are merged, else `–`. A repository is one of the
 change's when it is another repository than the one that holds the change, its worktree is on a
 branch of its own, the session took the change up, and one of these holds:
 
 - The session works in it: its folder is in that repository.
 - The session, or one of its subagents, writes a file in it with Edit, Write, or NotebookEdit.
 
-The session takes a change up with a workflow command, a pin, a pick in the pane, its branch, or
-a file of the change that it writes. A change that the pane shows only as the only active one,
-such as the one change of a store, takes none of the session's repositories: the session may work
-on something else.
+The session takes a change up when it pins or picks it, runs a workflow command for it (also one
+that names no change while it is bound; `/opsx:explore` only reads it), creates it, writes one of
+its files, or works on a branch that names it. A change that the pane shows only as the only
+active one, such as the one change of a store, takes none of the session's repositories until
+then: the session may work on something else.
 
 A branch of its own is any branch but the default branch that git knows for the repository
 (`main` or `master` while it knows none), and not a detached HEAD. The board finds a pull request

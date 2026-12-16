@@ -3364,11 +3364,14 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     const asked = () => state.runsAt.filter(run => /^\/(ext|api): (gh|glab) /.test(run) || run.includes('evil.example'))
     expect(asked().filter(run => run.startsWith('/ext'))).toEqual([])
 
-    // The api repository's remote moves to that host: its row goes, and no CLI asks there.
+    // The api repository's remote moves to that host, after a git command that reads no pull
+    // request: at its next read, its row goes, and no CLI asks there.
+    await clock.advance(1700)
+    await callTool($, { tool: 'Bash', command: 'git status' })
+    await clock.advance(1300)
     state.remotes['/api'] = 'https://github.evil.example/o/api.git'
     const before = asked().length
-    await callTool($, { tool: 'Bash', command: 'git push' })
-    await clock.advance(65_000)
+    await clock.advance(300_000)
     expect(await ui.find({ key: 'pr:api' })).toBeUndefined()
     expect(asked().length).toBe(before)
     await ui.unmount()
@@ -3378,7 +3381,6 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     const clock = mock.clock(on, { now: NOW })
     const state = repositories(on)
     on('tool.call', { tool: 'Bash' }, () => ({ result: '' }))
-    state.branches[SERVICE] = 'main'
     state.worktreeMains['/api'] = '/api'
     state.branches['/api'] = 'demo-change'
     state.files.set('/api/x.ts', 'x\n')
@@ -3394,12 +3396,15 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     await clock.advance(1000)
     expect(await ui.find({ type: 'Text', text: /archived/ })).toBeDefined()
 
-    // No merge request is to come: the board asks for none, and a later write adds no repository.
+    // No merge request is to come: the board asks for none, while the open pull request of svc
+    // may still merge; a later write adds no repository.
     const webReads = () => state.runsAt.filter(run => run.startsWith(`${WEB}: glab api`)).length
-    const reads = webReads()
+    const svcReads = () => state.runsAt.filter(run => run.startsWith(`${SERVICE}: gh pr list`)).length
+    const [reads, before] = [webReads(), svcReads()]
     await callTool($, { tool: 'Write', file_path: '/api/x.ts', content: 'y\n' })
     await clock.advance(130_000)
     expect(webReads()).toBe(reads)
+    expect(svcReads()).toBeGreaterThan(before)
     expect(await ui.find({ key: 'pr:api' })).toBeUndefined()
     await ui.unmount()
   })
@@ -3407,22 +3412,66 @@ describe('opsx-board with a pull request in each repository of a change', () => 
   test('a change that the session only shows, as the store’s only active one, takes none of its repositories', async ($, on) => {
     const clock = mock.clock(on, { now: NOW })
     const state = repositories(on)
+    state.branches[SERVICE] = 'fix-header'
+    state.branches[WEB] = 'fix-header'
+    on('command.run', () => ({ text: '' }))
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
     await callTool($, { tool: 'Write', file_path: `${WEB}/src/app.ts`, content: 'y\n' })
     await $.command.run(typed('opsx-board', ''))
     await clock.advance(1000)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    // The store's pull request alone, as for a change of one repository.
+    // The store's pull request alone, as for a change of one repository, and no CLI asks elsewhere.
     expect(await rowText(ui, 'pr')).toBe('✔  PR      #7 merged → main · open in the browser ↗')
+    expect(state.runsAt.filter(run => run.startsWith(`${WEB}: glab`) || run.startsWith(`${SERVICE}: gh pr`))).toEqual([])
     await $.turn.complete({ ...turn, turnId: 't-1' })
     await clock.advance(6000)
     expect(JSON.parse(state.writes.get(`${projectLedgers(HOME, STORE)}/demo-change/sess-1.json`) ?? '{}').repos).toEqual([])
+    // Explore only reads the change.
+    await $.command.run(typed('opsx:explore', 'csv export'))
+    await clock.advance(1000)
+    expect(await ui.find({ key: 'pr:svc' })).toBeUndefined()
 
-    // The person takes the change up: the session's repository is one of the change's.
-    await $.command.run(typed('opsx-board', 'demo-change'))
+    // A workflow command, with no change named, is for the change bound: the session works on it.
+    await $.command.run(typed('opsx:apply', ''))
     await clock.advance(1000)
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('the session takes the only active change up by a branch that names it', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    state.branches[SERVICE] = 'fix-header'
+    state.branches[WEB] = 'feat/demo-change'
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'pr:svc' })).toBeUndefined()
+    // The web branch names the change.
+    await callTool($, { tool: 'Write', file_path: `${WEB}/src/app.ts`, content: 'y\n' })
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:web')).toBe('·  web   no merge request yet · feat/demo-change')
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('a file of the only active change that the session writes takes the change up', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    state.branches[SERVICE] = 'fix-header'
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', ''))
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'pr:svc' })).toBeUndefined()
+    await callTool($, { tool: 'Write', file_path: `${STORE}/openspec/changes/demo-change/design.md`, content: '## Context\n' })
+    await clock.advance(1000)
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+    expect(state.branches[SERVICE]).toBe('fix-header')
     await ui.unmount()
   })
 
@@ -3459,6 +3508,33 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     await $.session.start({ cwd: STORE, surface: 'terminal', isInteractive: true })
     await clock.advance(34_000)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
+    await ui.unmount()
+  })
+
+  test('a branch that an ended session names with a pull request gives way once the board reads that pull request closed', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = repositories(on)
+    state.prsAt[`${SERVICE} old-try`] = pullRequest('svc', 3, 'CLOSED', 'develop')
+    state.files.set(
+      `${projectLedgers(HOME, STORE)}/demo-change/sess-0.json`,
+      JSON.stringify({
+        change: 'demo-change',
+        sessionId: 'sess-0',
+        updatedAt: NOW - 86_400_000,
+        main: {},
+        agents: [],
+        repos: [{ repo: `${SERVICE}/.git`, dir: SERVICE, name: 'svc', branch: 'old-try', at: NOW - 86_400_000, hasPr: true }],
+      }),
+    )
+    await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(34_000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    // The ended session's branch counts first, until the board reads its pull request closed.
+    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #3 closed → develop ↗')
+    await clock.advance(8000)
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
     await ui.unmount()
   })
