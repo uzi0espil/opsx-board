@@ -44,7 +44,7 @@ import { currentStage, phaseOfStage, statusLine } from './model'
 import { flowOf, nextStep, stagesOf } from './stages'
 import { groupViews } from './stages/apply'
 import { findingsNote, isApplyRun, isDesigning, isExploring } from './stages/evidence'
-import { prWords, readBranchPullRequest } from './hosts'
+import { prWords, readBranchPullRequest, remoteHostOf } from './hosts'
 import {
   changeFromArgs,
   changeFolderOfPath,
@@ -138,8 +138,10 @@ const workFolders: { spelled: string; kind: FolderKind; path: string }[] = []
 // Counts the moves of the OpenSpec root and of the session's folder: what a lookup found under an
 // earlier count is kept no longer.
 let rootGeneration = 0
-// What the board found the repository of each folder to be, read again once GIT_MS old.
+// What the board found the repository of each folder to be, and the folder that git shares
+// across the worktrees of each worktree, read again once GIT_MS old, or after a git command.
 const repoCache = new Map<string, { at: number; found: Promise<RepoAt | undefined> }>()
+const commonDirs = new Map<string, { at: number; found: Promise<string | undefined> }>()
 // The changes whose old, shared ledgers this session has already looked for.
 const claimedChanges = new Set<string>()
 let lastSignature = ''
@@ -374,7 +376,7 @@ async function repositoryAt($: Engine, folder: string): Promise<RepoAt | undefin
 
 async function lookUpRepository($: Engine, folder: string): Promise<RepoAt | undefined> {
   const copy = await $.vcs.detect({ path: folder })
-  const common = copy === null || copy.vcs !== 'git' ? undefined : await gitCommonDir($, copy.root)
+  const common = copy === null || copy.vcs !== 'git' ? undefined : await commonDirOf($, copy.root)
   if (copy === null || common === undefined) {
     return undefined
   }
@@ -385,12 +387,27 @@ async function lookUpRepository($: Engine, folder: string): Promise<RepoAt | und
   return { repo: (await realPath($, common)) ?? common, name: repositoryName(common), top: copy.root, branch, isDefault }
 }
 
+/** The folder that git shares across the worktrees of a worktree's repository: once per worktree. */
+async function commonDirOf($: Engine, top: string): Promise<string | undefined> {
+  const now = await $.clock.now()
+  const known = [...commonDirs].find(([key]) => samePath(key, top))?.[1]
+  if (known !== undefined && now - known.at < GIT_MS) {
+    return known.found
+  }
+  const found = gitCommonDir($, top).catch(() => undefined)
+  commonDirs.set(top, { at: now, found })
+
+  return found
+}
+
 /**
  * Notes the repository of a folder where the session works on the bound change, such as a code
  * repository of a store's change, and says whether the change's list changed. It counts when it
  * is another repository than the one that holds the change, and on a branch of its own. The
  * session's own repository counts with the branch of the session's folder, so a subagent's
- * worktree of it adds no branch of its own.
+ * worktree of it adds no branch of its own. A repository whose branch has a pull request keeps
+ * that branch: work on another branch later, such as an unrelated fix, is none of the change's.
+ * An archived change takes no repository.
  */
 async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
   const change = (await read($, bindingAtom)).change
@@ -412,6 +429,12 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
     return false
   }
   const branch = at.branch
+  const snap = await read($, snapshotAtom)
+  const shown = snap?.change === change ? snap : undefined
+  const withPr = shown?.repoPrs?.find(item => samePath(item.repo, at.repo))
+  if (shown?.archivedAs !== undefined || (withPr?.pr !== undefined && withPr.branch !== branch)) {
+    return false
+  }
   const listed = (await read($, reposAtom))[change] ?? []
   if (listed.some(item => samePath(item.repo, at.repo) && item.branch === branch && samePath(item.dir, at.top))) {
     return false
@@ -428,8 +451,10 @@ async function noteWorkRepo($: Engine, folder: string): Promise<boolean> {
 
 /**
  * The other repositories of a change: this session's, then those that the ledgers of the
- * change's other sessions name, the newest of each, while its folder is there. `dir`: the
- * OpenSpec root, whose repository holds the change and is none of these.
+ * change's other sessions name, the newest of each. `dir`: the OpenSpec root, whose repository
+ * holds the change and is none of these. Each comes with a folder where it is now: its worktree,
+ * else, once that worktree is removed, the repository's main folder. The board runs nothing
+ * where no folder is, so a repository without either is left out.
  */
 async function reposOfChange($: Engine, change: string, dir: string): Promise<WorkRepo[]> {
   const [own, others] = await Promise.all([read($, reposAtom), read($, othersAtom)])
@@ -440,10 +465,25 @@ async function reposOfChange($: Engine, change: string, dir: string): Promise<Wo
   }
   const planning = await repositoryAt($, dir)
   const merged = mergeRepos(mine, theirs, samePath).filter(item => planning === undefined || !samePath(item.repo, planning.repo))
-  // A worktree of another session may be gone: the board runs nothing where no folder is.
-  const isThere = await Promise.all(merged.map(item => mine.includes(item) || $.fs.exists(item.dir).catch(() => false)))
+  const exists = (folder: string) => $.fs.exists(folder).catch(() => false)
+  const placed = await Promise.all(
+    merged.map(async item => {
+      // `/dev/api/.git` lies in the main folder `/dev/api`; a bare repository is its own folder.
+      const main = /[\\/]\.git$/.test(item.repo) ? item.repo.replace(/[\\/]\.git$/, '') : item.repo
+      const folder = (await exists(item.dir)) ? item.dir : (await exists(main)) ? main : undefined
 
-  return merged.filter((_, index) => isThere[index])
+      return folder === undefined ? [] : [{ ...item, dir: folder }]
+    }),
+  )
+
+  return placed.flat()
+}
+
+/** The hosts of the remotes of the session's folder and of the folder that holds the change. */
+async function trustedHosts($: Engine, root: string): Promise<string[]> {
+  const hosts = await Promise.all([await sessionCwd($), root].map(folder => remoteHostOf($, folder).catch(() => undefined)))
+
+  return hosts.filter((host): host is string => host !== undefined)
 }
 
 /** What the board read before for a repository of the change, while its branch and its folder are the same. */
@@ -453,10 +493,27 @@ const readBefore = (previous: readonly RepoPr[] | undefined, repo: WorkRepo): Re
 /** A repository whose pull request may still change: none yet, or open. One without a host never does. */
 const isRepoPending = (item: RepoPr): boolean => item.host !== 'none' && item.pr?.state !== 'MERGED' && item.pr?.state !== 'CLOSED'
 
-/** The pull request of each repository's branch, from the repository's own host. */
-async function readRepoPrs($: Engine, repos: readonly WorkRepo[], previous: readonly RepoPr[] | undefined, isHostDue: boolean, now: number): Promise<RepoPr[]> {
+/**
+ * The pull request of each repository's branch, from the repository's own host. A merged pull
+ * request is final, and a closed one is read again only on a pull request command (`isAll`).
+ * `trusted`: the hosts of the folders the board trusts, the session's and the OpenSpec root's.
+ */
+async function readRepoPrs(
+  $: Engine,
+  repos: readonly WorkRepo[],
+  previous: readonly RepoPr[] | undefined,
+  options: { isHostDue: boolean; isAll: boolean; trusted: readonly string[]; now: number },
+): Promise<RepoPr[]> {
   return Promise.all(
-    repos.map(async repo => ({ ...repo, ...(await readBranchPullRequest($, repo.dir, repo.branch, readBefore(previous, repo), isHostDue, now)) })),
+    repos.map(async repo => {
+      const before = readBefore(previous, repo)
+      const state = before?.pr?.state
+      if (before !== undefined && (state === 'MERGED' || (state === 'CLOSED' && !options.isAll))) {
+        return { ...repo, host: before.host, pr: before.pr }
+      }
+
+      return { ...repo, ...(await readBranchPullRequest($, repo.dir, repo.branch, before, options)) }
+    }),
   )
 }
 
@@ -969,7 +1026,7 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
       repos.length === 0
         ? undefined
         : isReposDue
-          ? await readRepoPrs($, repos, before, isGitDue, now)
+          ? await readRepoPrs($, repos, before, { isHostDue: isGitDue, isAll: request.isPr === true, trusted: await trustedHosts($, root), now })
           : repos.flatMap(repo => {
               const read = readBefore(before, repo)
 
@@ -978,8 +1035,9 @@ async function refresh($: Engine, request: RefreshRequest): Promise<void> {
     if (isReposDue && repos.length > 0) {
       lastReposAt = now
     }
-    const repoName = repos.length === 0 ? undefined : ((await repositoryAt($, root))?.name ?? root.replace(/\\/g, '/').split('/').filter(Boolean).at(-1))
-    const snap: Snapshot = { ...collected.snap, repoPrs, repoName }
+    const holder = repos.length === 0 ? undefined : await repositoryAt($, root)
+    const repoName = repos.length === 0 ? undefined : (holder?.name ?? root.replace(/\\/g, '/').split('/').filter(Boolean).at(-1))
+    const snap: Snapshot = { ...collected.snap, repoPrs, repoName, isRepoOnDefault: holder?.isDefault }
     // The fingerprint names the files of the hints; new hints may name other files.
     const isNewHints = JSON.stringify(collected.hints) !== JSON.stringify(known)
     lastSignature = isNewHints ? '' : fingerprint
@@ -1096,6 +1154,7 @@ async function startSession($: Engine, dir: string): Promise<void> {
   changeNames = undefined
   progressCache.clear()
   repoCache.clear()
+  commonDirs.clear()
   lastReposAt = 0
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
@@ -1400,6 +1459,10 @@ async function noteToolUse($: Engine, input: ToolUse, isError: boolean): Promise
     // A store set up, registered, or chosen as the default may move the OpenSpec root.
     if (/\bopenspec\s+(store|config|init)\b/.test(command)) {
       void checkRoot($)
+    }
+    // A git command may switch a branch: the next refresh reads the repositories again.
+    if (/\bgit\b/.test(command)) {
+      repoCache.clear()
     }
     // Bound before the refresh, which reads the binding first.
     const isBound = await bindOwnChange($, createdChanges(command), 'created')

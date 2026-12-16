@@ -23,15 +23,28 @@ const hostNamed = (name: PrHost | undefined): PrHostReader | undefined => HOSTS.
 /** The words for the pull request of a host. A snapshot without a host keeps the GitHub words. */
 export const prWords = (host: PrHost | undefined): PrWords => (hostNamed(host) ?? githubHost).words
 
+/** The host of the `origin` remote of a folder, such as `github.com`. */
+async function originHost(io: Io, cwd: string): Promise<string | undefined> {
+  const ran = await io.run(['git', 'remote', 'get-url', 'origin'], cwd)
+
+  return ran?.exitCode === 0 ? remoteHost(ran.stdout) : undefined
+}
+
+/** The host of the `origin` remote of a folder that the board trusts, such as the session's. */
+export async function remoteHostOf($: EngineInterface, cwd: string): Promise<string | undefined> {
+  return originHost(ioOf($), cwd)
+}
+
 /**
  * The host whose pull requests the board reads, from the `origin` remote: the host its name
  * tells, GitHub or GitLab, when that host's CLI is installed. A host whose name tells neither is
- * the one whose CLI is logged in to it. None without a remote or such a CLI.
+ * the one whose CLI is logged in to it. None without a remote or such a CLI. With `trusted`, a
+ * host other than github.com, gitlab.com, or one of those is none: the board asks no CLI about a
+ * host that a repository it did not open names.
  */
-async function readPrHost(io: Io, cwd: string, now: number): Promise<PrHost> {
-  const ran = await io.run(['git', 'remote', 'get-url', 'origin'], cwd)
-  const host = ran?.exitCode === 0 ? remoteHost(ran.stdout) : undefined
-  if (host === undefined) {
+async function readPrHost(io: Io, cwd: string, now: number, trusted?: readonly string[]): Promise<PrHost> {
+  const host = await originHost(io, cwd)
+  if (host === undefined || (trusted !== undefined && host !== 'github.com' && host !== 'gitlab.com' && !trusted.includes(host))) {
     return 'none'
   }
   const kind = hostKind(host)
@@ -51,19 +64,20 @@ async function readPrHost(io: Io, cwd: string, now: number): Promise<PrHost> {
 
 /**
  * The host of another repository of a change, and the pull request of its branch, such as a
- * code repository of a store's change. The host is read again when `isHostDue`, and a pull
- * request that the host cannot read now keeps the one read before.
+ * code repository of a store's change. The host is read again when `isHostDue`; `trusted`: the
+ * hosts besides github.com and gitlab.com that it may be (see readPrHost). A host or a pull
+ * request that cannot be read now keeps the one read before, so one failed read loses neither.
  */
 export async function readBranchPullRequest(
   $: EngineInterface,
   dir: string,
   branch: string,
   previous: { host: PrHost; pr?: PullRequest } | undefined,
-  isHostDue: boolean,
-  now: number,
+  options: { isHostDue: boolean; trusted: readonly string[]; now: number },
 ): Promise<{ host: PrHost; pr?: PullRequest }> {
   const io = ioOf($)
-  const host = isHostDue || previous === undefined ? await readPrHost(io, dir, now) : previous.host
+  const fresh = options.isHostDue || previous === undefined ? await readPrHost(io, dir, options.now, options.trusted) : previous.host
+  const host = fresh === 'none' && previous !== undefined ? previous.host : fresh
   const reader = hostNamed(host)
   const pr = (reader === undefined ? undefined : await reader.ofBranch(io, dir, branch, false)) ?? previous?.pr
 

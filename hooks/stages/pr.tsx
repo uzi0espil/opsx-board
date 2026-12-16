@@ -13,15 +13,18 @@ type PrRow = { key: string; name: string; host: PrHost | undefined; branch?: str
 
 /**
  * The repositories of a change with work in more than one, each once: the one that holds the
- * change, while the board reads its host or holds its pull request, then the others whose host
- * it reads. None for a change of one repository.
+ * change, then the others whose host the board reads. The one that holds the change counts as
+ * the others do: with a pull request, or on a branch of its own while the board reads its host.
+ * On its default branch without one, such as a store whose changes go straight to `main`, it
+ * needs none. None for a change of one repository.
  */
 const rowsOf = (snap: Snapshot | null): PrRow[] => {
   const others = (snap?.repoPrs ?? []).filter(item => item.host !== 'none' || item.pr !== undefined)
   if (snap === null || others.length === 0) {
     return []
   }
-  const holder = snap.prHost === 'none' && snap.pr === undefined ? [] : [{ name: snap.repoName ?? 'openspec', host: snap.prHost, branch: snap.branch, pr: snap.pr }]
+  const isHolder = snap.pr !== undefined || (snap.prHost !== 'none' && snap.isRepoOnDefault !== true)
+  const holder = isHolder ? [{ name: snap.repoName ?? 'openspec', host: snap.prHost, branch: snap.branch, pr: snap.pr }] : []
   // By name, so every session of the change lists them in the same order.
   const sorted = [...others].sort((a, b) => a.name.localeCompare(b.name))
   const rows = [...holder, ...sorted.map(item => ({ name: item.name, host: item.host, branch: item.branch, pr: item.pr }))]
@@ -37,28 +40,20 @@ const prNote = (host: PrHost | undefined, pr: PullRequest): string =>
 /**
  * The stage of a change with pull requests in several repositories: done once every one is
  * merged, active while one is open or some are merged and others to come, partial once all are
- * merged or closed and one closed. Before any exists, pending.
+ * merged or closed and one closed. Before any exists, pending. Once the change is archived, no
+ * pull request is to come: partial with some merged, else none.
  */
 function evaluateRows(ctx: StageContext, rows: readonly PrRow[]): Stage {
   const count = (state: string) => rows.filter(row => row.pr?.state === state).length
   const [merged, open] = [count('MERGED'), count('OPEN')]
   const missing = rows.filter(row => row.pr === undefined).length
+  const isEnded = missing === 0 || ctx.isArchived
   const state: Stage['state'] =
-    merged === rows.length
-      ? 'done'
-      : open > 0 || (missing > 0 && merged > 0)
-        ? 'active'
-        : missing > 0
-          ? ctx.isArchived
-            ? 'na'
-            : 'pending'
-          : merged > 0
-            ? 'partial'
-            : 'na'
+    merged === rows.length ? 'done' : open > 0 ? 'active' : isEnded ? (merged > 0 ? 'partial' : 'na') : merged > 0 ? 'active' : 'pending'
 
   return {
     key: 'pr',
-    label: prWords(ctx.snap?.prHost ?? rows[0]?.host).label,
+    label: prWords(rows.map(row => row.host).find(host => host !== undefined && host !== 'none')).label,
     isOptional: false,
     state,
     note: `${merged}/${rows.length} merged`,

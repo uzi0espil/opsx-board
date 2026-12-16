@@ -292,10 +292,12 @@ export type Snapshot = {
   prHost?: PrHost
   /**
    * The other repositories of the change and their pull requests, when the change has any;
-   * `repoName` then names the repository that holds the change.
+   * `repoName` then names the repository that holds the change, and `isRepoOnDefault` tells
+   * whether its folder is on its default branch, where the change may need no pull request.
    */
   repoPrs?: RepoPr[]
   repoName?: string
+  isRepoOnDefault?: boolean
   refreshedAt: number
   warnings: string[]
 }

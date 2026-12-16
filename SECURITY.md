@@ -31,9 +31,11 @@ The plugin runs inside the Claude Code session of the person who installs it. In
   only, and `clickup` runs `version` and `task view` only;
 - learns the repository and the branch of a folder where the session or one of its subagents
   writes a file, through the engine and `git rev-parse --git-common-dir`. In another repository
-  than the change's, on a branch of its own, it runs `git remote get-url origin` and `gh` or
-  `glab` there, to read the pull request of that branch. A ledger of another session of the same
-  change may name such a folder; the board runs there only while the folder exists;
+  than the change's, on a branch of its own, it runs `git remote get-url origin` there, and `gh`
+  or `glab` only when that remote's host is github.com, gitlab.com, or the host of the session's
+  or the change's own repository: a repository that the session writes in cannot point a CLI at a
+  host of its choosing. A ledger of another session of the same change may name such a folder;
+  the board runs there only while the folder exists, else in the repository's main folder;
 - calls two read tools of the session's Atlassian MCP server, `getAccessibleAtlassianResources`
   and `getJiraIssue`, for a `board.yaml` with a `jira` ref, and only when the person's
   permission rules allow the tool. It asks the rules first, so it opens no permission dialog;

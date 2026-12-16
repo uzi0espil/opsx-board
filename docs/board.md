@@ -271,9 +271,10 @@ branch it merges into, or the branch that has none yet, and counts the merged on
 ·  web   no merge request yet · csv-export
 ```
 
-The stage is done once every pull request is merged. A repository is one of the change's when it
-is another repository than the one that holds the change, its worktree is on a branch of its own,
-and one of these holds:
+The stage is done once every pull request is merged. Once the change is archived, no pull request
+is to come: the stage then shows `◐` when some are merged, else `–`. A repository is one of the
+change's when it is another repository than the one that holds the change, its worktree is on a
+branch of its own, and one of these holds:
 
 - The session works in it: its folder is in that repository.
 - The session, or one of its subagents, writes a file in it with Edit, Write, or NotebookEdit.
@@ -284,11 +285,20 @@ by the branch it comes from, so a team that merges features into `develop`, or i
 feature branch, sees its pull requests too. In the session's own repository, the branch is the
 one of the session's folder: a subagent's worktree there adds no branch of its own.
 
+A repository keeps the first branch of the change that has a pull request: a later branch, such
+as an unrelated fix that the session moves on to, is none of the change's. A branch without a
+pull request gives way to the next one. An archived change takes no more repositories.
+
+The repository that holds the change counts as the others do. On its default branch without a
+pull request, such as a store whose changes go straight to `main`, it shows no row and needs none.
+
 Each session names the repositories of the change in its ledger, so every session of the change
-shows them, also one in the store's own checkout. The board reads a repository of another
-session only while its folder is there. A repository whose host the board cannot read, without
-`gh` or `glab`, shows no row. A repository that a session wrote in by mistake, on a branch of its
-own, stays listed for the change.
+shows them, also one in the store's own checkout. Once a worktree is removed, the board reads its
+pull request in the repository's main folder; a repository with neither shows no row. The board
+asks `gh` or `glab` only about a repository on github.com, gitlab.com, or the host of the
+session's or the store's own remote, so a repository on another host shows no row. One without
+`gh` or `glab` shows none either. A repository that a session wrote in by mistake, on a branch of
+its own, stays listed for the change.
 
 ## Progress report tool
 
