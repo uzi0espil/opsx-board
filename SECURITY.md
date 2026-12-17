@@ -21,7 +21,10 @@ The plugin runs inside the Claude Code session of the person who installs it. In
   reads nothing in another folder, such as a clone or a download that the session looks into;
 - reads `~/.claude/opsx-board/schemas/<schema>/board.yaml`, the person's own copy;
 - writes token ledgers to `~/.claude/opsx-board/projects/<project>/ledgers/`, and reads the
-  ledgers of the person's other sessions of the same project. It copies the person's ledgers
+  ledgers of the person's other sessions of the same project. A ledger also holds what its
+  session does for the change now: the repository's folder name, the workflow command, the agent
+  types with their task groups, and the tasks in progress. The board draws these names as text;
+  a value with a line break, or longer than 200 characters, is left out. It copies the person's ledgers
   from `~/.claude/opsx-board/ledgers/`, where versions up to 0.2.0 kept them, and leaves a
   `MOVED.txt` there;
 - runs `openspec`, `git`, `gh`, `glab`, and `clickup` in the session's working directory, or in

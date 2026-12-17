@@ -29,7 +29,7 @@ import {
   tableCells,
 } from '../hooks/parse'
 import { planItems } from '../hooks/providers'
-import { mergeRepos, reposOfLedger } from '../hooks/ledger'
+import { freshWork, isWorking, liveOfLedger, mergeRepos, reposOfLedger } from '../hooks/ledger'
 import { ancestors, joinPath, repositoryName, rootOfContext, samePath } from '../hooks/roots'
 import { findMarker, itemBlock } from '../hooks/providers/file'
 import { readHints } from '../hooks/schema'
@@ -287,6 +287,38 @@ describe('parse', () => {
     const firstPr = { ...api, branch: 'first', at: 1, hasPr: true }
     const laterPr = { ...api, branch: 'later', at: 3, hasPr: true }
     expect(mergeRepos([api], [laterPr, firstPr], samePath)).toEqual([firstPr])
+  })
+
+  test('the live work of a ledger: each field as the board writes it, and only while it holds', () => {
+    const work = {
+      where: 'web',
+      at: 100,
+      command: 'opsx:apply',
+      isTurnRunning: true,
+      agents: [{ type: 'general-purpose', group: '2', startedAt: 50 }, { type: 'Explore', startedAt: 60 }, { type: '', startedAt: 1 }, 'x'],
+      tasks: [{ group: '2', task: '2.2' }, { group: '3' }],
+    }
+    expect(liveOfLedger(work)).toEqual({
+      where: 'web',
+      at: 100,
+      command: 'opsx:apply',
+      isTurnRunning: true,
+      agents: [{ type: 'general-purpose', group: '2', startedAt: 50 }, { type: 'Explore', startedAt: 60 }],
+      tasks: [{ group: '2', task: '2.2' }],
+    })
+    expect(liveOfLedger({ ...work, where: 'a\nb' })).toBeUndefined()
+    expect(liveOfLedger({ ...work, at: 'now' })).toBeUndefined()
+    expect(liveOfLedger(null)).toBeUndefined()
+    expect(liveOfLedger({ where: 'web', at: 1, command: 5, isTurnRunning: 'yes' })).toEqual({ where: 'web', at: 1, agents: [], tasks: [] })
+    expect(isWorking({ where: 'web', at: 1, agents: [], tasks: [] })).toBe(false)
+    expect(isWorking({ where: 'web', at: 1, isTurnRunning: true, agents: [], tasks: [] })).toBe(true)
+    // Only the other sessions of the change shown, and only while they wrote their work lately.
+    const others = { usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, sessions: 2, activeChanges: [], change: 'demo-change' }
+    const fresh = { where: 'web', at: 100_000, agents: [], tasks: [], isTurnRunning: true, session: 's2' }
+    const old = { ...fresh, at: 1000, session: 's3' }
+    expect(freshWork({ ...others, live: [fresh, old] }, 'demo-change', 120_000)).toEqual([fresh])
+    expect(freshWork({ ...others, live: [fresh] }, 'other-change', 120_000)).toEqual([])
+    expect(freshWork({ ...others, live: [fresh] }, undefined, 120_000)).toEqual([])
   })
 
   test('the first argument of a command that takes a change, and the names that complete it', async () => {

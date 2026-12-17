@@ -404,11 +404,38 @@ export type Binding = {
 export type CandidateInfo = { done: number; total: number; touchedAt: number }
 
 /**
- * The other sessions of the bound change: their tokens, their count, the phases they spent
- * tokens in, and the repositories where they work on the change. `change`: the change they were
- * read for.
+ * What a session does for its change now, as its ledger tells the other sessions of the change.
+ * `where`: the name of the session's repository. `at`: when the session wrote it; the session
+ * writes it again while it works, so an old one is of a session that stopped. `command`: the
+ * workflow command whose turn runs. `agents`: the agents that run, each with the task group it
+ * works on. `tasks`: the tasks in progress, as the progress tool reports them.
  */
-export type Others = { usage: Usage; sessions: number; activeChanges: string[]; phases?: string[]; repos?: WorkRepo[]; change?: string }
+export type LiveWork = {
+  where: string
+  at: number
+  command?: string
+  isTurnRunning?: boolean
+  agents: { type: string; group?: string; startedAt: number }[]
+  tasks: { group: string; task: string }[]
+}
+
+/** What another session of the change does now. */
+export type OtherWork = LiveWork & { session: string }
+
+/**
+ * The other sessions of the bound change: their tokens, their count, the phases they spent
+ * tokens in, the repositories where they work on the change, and what they do now. `change`:
+ * the change they were read for.
+ */
+export type Others = {
+  usage: Usage
+  sessions: number
+  activeChanges: string[]
+  phases?: string[]
+  repos?: WorkRepo[]
+  live?: OtherWork[]
+  change?: string
+}
 
 export type SessionFigures = { contextPercent?: number; costUsd?: number }
 

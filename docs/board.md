@@ -349,6 +349,24 @@ project. The first project that shows a change copies that change's old ledgers 
 folder, and leaves a `MOVED.txt` in the old folder, so that no other project takes them too. The
 old folder can be deleted by hand once no session of an older version runs.
 
+## Other sessions at work
+
+A change may have several sessions at once, such as one in each repository of a store's change.
+Once a session took the change up (see
+[Pull requests in several repositories](#pull-requests-in-several-repositories)), its ledger
+also says what it does for the change now: the name of its repository,
+the workflow command whose turn runs, its running agents with the task group of each, and the
+tasks in progress that the progress tool reports. The session writes this again every 20 seconds
+while it works, and once more when it stops or moves to another change. The other sessions read
+it when they bind the change
+and every 30 seconds after, and take work that was not written again for 90 seconds as ended.
+
+The header then names each other session that works, such as
+`elsewhere: web · /opsx:apply · 1 agent`, or `elsewhere: svc · working` for a main turn alone.
+In Apply, a task group that another session works on, and this one does not, runs: its row
+shows that session's repository and its agent, such as `web · general-purpose 2m`, and its task
+in progress carries `← web`. Apply is under way once another session applies the change.
+
 ## What the board reads
 
 The plugin observes the workflow. It reads the `openspec` CLI JSON, `openspec context` for the

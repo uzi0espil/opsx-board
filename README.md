@@ -135,7 +135,8 @@ take work items from backlog files, and read the verdict of a review artifact. S
   where the change's sessions work or write on a branch of their own; Jira issues through two
   read tools of the Atlassian connector that your permission rules allow; and its own folder,
   `~/.claude/opsx-board/`.
-- **Writes** only its token ledgers, under `~/.claude/opsx-board/`.
+- **Writes** only its ledgers, under `~/.claude/opsx-board/`: the tokens of each session, and
+  what it does for the change now, for the other sessions of the change.
 - **Runs no workflow command.** Next fills the prompt; you decide to send it.
 - **Checks a `board.yaml` strictly**, because it comes with a repository: built-in providers
   only, paths inside the repository, and short patterns. See [The check](docs/board-yaml.md#the-check).

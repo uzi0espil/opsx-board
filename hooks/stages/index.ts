@@ -1,7 +1,7 @@
 // The stages the board knows, and the flow of a change through them. STAGES is the only list of
 // them: the rail, Next, and the pane all go through it. A new kind of stage is a module that fills
 // in the skeleton of ./base.ts, added to STAGES.
-import type { AgentRun, BoardHints, Live, Snapshot, StageSetting } from '../../types'
+import type { AgentRun, BoardHints, Live, OtherWork, Snapshot, StageSetting } from '../../types'
 import type { NextStep, Stage, StageContext, StageKey, StageKind } from './base'
 import { applyStage } from './apply'
 import { archiveStage } from './archive'
@@ -60,8 +60,9 @@ export const flowOf = (
   now: number,
   seenPhases: readonly string[] = [],
   hints: BoardHints | null = null,
+  elsewhere: readonly OtherWork[] = [],
 ): Flow => {
-  const ctx = stageContext(snap, live, agents, now, seenPhases, hints)
+  const ctx = stageContext(snap, live, agents, now, seenPhases, hints, elsewhere)
   const settings = flowSettings(hints)
   const stages = settings.flatMap(setting => {
     const stage = setting.isHidden === true ? undefined : stageKind(setting.key)?.evaluate(ctx)

@@ -1,6 +1,6 @@
 // Pure: what the change and the session show, which more than one stage reads. The last workflow
 // command, what runs now, the apply run, the designs in review, and the verdict that blocks.
-import type { AgentRun, BoardHints, DesignView, Live, Phase, Snapshot } from '../../types'
+import type { AgentRun, BoardHints, DesignView, Live, OtherWork, Phase, Snapshot } from '../../types'
 import { changeFromArgs, countDone, phaseOfCommand } from '../parse'
 import type { StageContext } from './base'
 
@@ -106,6 +106,7 @@ export const stageContext = (
   now: number,
   seenPhases: readonly string[],
   hints: BoardHints | null,
+  elsewhere: readonly OtherWork[] = [],
 ): StageContext => {
   const commandPhase = live.command === undefined ? undefined : phaseOfCommand(live.command.name, hints)
 
@@ -124,5 +125,6 @@ export const stageContext = (
     isAgentRunning: (...phases: Phase[]) => agents.some(agent => phases.includes(agent.phase) && isRunning(agent)),
     isCommandRunning: (phase: Phase) => isCommandTurn(live) && commandPhase === phase && isCommandFor(live, snap?.change),
     isTurnRunning: isTurnRunning(live),
+    elsewhere,
   }
 }
