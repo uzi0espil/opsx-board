@@ -192,6 +192,24 @@ export const projectKey = (root: string): string => {
 /** The ledger folder of the project at `root`. */
 export const projectLedgers = (home: string, root: string): string => `${home}/projects/${projectKey(root)}/ledgers`
 
+/** Takes the live work out of a ledger of this session, such as the one of a change it left. */
+export async function clearLiveWork($: Engine, dir: string, change: string, sessionId: string): Promise<void> {
+  if (!isSafe(change) || !isSafe(sessionId)) {
+    return
+  }
+  const text = await $.fs.read(`${dir}/${change}/${sessionId}.json`).catch(() => undefined)
+  let parsed: LedgerFile | undefined
+  try {
+    parsed = typeof text === 'string' ? (JSON.parse(text) as LedgerFile) : undefined
+  } catch {
+    return
+  }
+  if (parsed !== undefined && parsed.live !== undefined) {
+    const { live: _, ...rest } = parsed
+    await writeLedger($, dir, rest)
+  }
+}
+
 export async function writeLedger($: Engine, dir: string, file: LedgerFile): Promise<void> {
   if (!isSafe(file.change) || !isSafe(file.sessionId)) {
     return

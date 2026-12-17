@@ -3724,6 +3724,70 @@ describe('opsx-board with other sessions at work on the change', () => {
     await $.session.end({ reason: 'prompt_input_exit', sessionId: 'sess-1', resume: { id: 'sess-1' } })
     expect(live()).toBeUndefined()
   })
+
+  test('a session idle on its change runs nothing for it, and one that only shows the change tells no work', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, DEMO_FILES)
+    // The session's folder is a git worktree: git can tell the repository.
+    state.worktreeMains[CWD] = CWD
+    on('command.run', () => ({ text: '' }))
+    on('skill.prompt', (_, e) => ({ text: e.text }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    const live = () => JSON.parse(state.writes.get(`${LEDGERS}/demo-change/sess-1.json`) ?? '{}').live as Record<string, unknown> | undefined
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(1000)
+    // The only active change shows; a prompt about something else is no work on it.
+    await $.turn.start({ text: 'What does the CSV writer do?', turnId: 't-1' })
+    await clock.advance(120_000)
+    expect(live()).toBeUndefined()
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't-1', reason: 'answer' })
+
+    // Pinned, the change is the session's; while nothing runs, the board runs nothing for it.
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(120_000)
+    expect(live()).toBeUndefined()
+    expect(state.runs.filter(run => run.includes('--git-common-dir'))).toEqual([])
+
+    // A workflow command takes the change up: its turn is work on it.
+    await $.command.run(typed('opsx:apply', ''))
+    await clock.advance(6000)
+    expect(live()).toMatchObject({ where: 'repo', command: 'opsx:apply' })
+  })
+
+  test('a session with no change and no tokens writes no ledger when it ends', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, {})
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(1000)
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'sess-1', resume: { id: 'sess-1' } })
+    expect([...state.writes.keys()].filter(path => path.includes('/ledgers/'))).toEqual([])
+  })
+
+  test('a session that moves to another change takes its work out of the last change’s ledger', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, { ...DEMO_FILES, [`${CWD}/openspec/changes/other-change/proposal.md`]: '## Why\n' })
+    on('command.run', () => ({ text: '' }))
+    on('skill.prompt', (_, e) => ({ text: e.text }))
+    on('turn.complete', () => ({ text: '' }))
+    on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'agent-2' }))
+    const ledgerOf = (change: string) => JSON.parse(state.writes.get(`${LEDGERS}/${change}/sess-1.json`) ?? '{}') as Record<string, unknown>
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await clock.advance(300)
+    await $.agent.spawn(spawn('general-purpose', 'Implement group 2', 'Implement task group 2 of demo-change.'))
+    await clock.advance(6000)
+    expect(ledgerOf('demo-change').live).toMatchObject({ agents: [{ group: '2' }] })
+    const tokens = ledgerOf('demo-change').main
+    // What the session wrote is on disk.
+    state.files.set(`${LEDGERS}/demo-change/sess-1.json`, state.writes.get(`${LEDGERS}/demo-change/sess-1.json`) ?? '')
+    await $.command.run(typed('opsx-board', 'other-change'))
+    await clock.advance(6000)
+    // Only the live work goes: the rest of the ledger stays.
+    expect(ledgerOf('demo-change').live).toBeUndefined()
+    expect(ledgerOf('demo-change').main).toEqual(tokens)
+  })
 })
 
 describe('opsx-board options', () => {

@@ -32,6 +32,7 @@ import {
   agentTokens,
   boardHome,
   claimOldLedgers,
+  clearLiveWork,
   freshWork,
   fromModelUsage,
   isWorking,
@@ -157,6 +158,9 @@ let lastReposAt = 0
 // What this session last told the other sessions it does, and when.
 let lastLiveKey = ''
 let lastLiveAt = 0
+// The ledger that holds this session's live work, and the name of the session's repository.
+let liveWritten: { change: string; dir: string } | undefined
+let liveWhere: { folder: string; name: string } | undefined
 // How often a session that works writes its ledger again, so the others see it still works.
 const LIVE_BEAT_MS = 20_000
 let lastLedgerAt = 0
@@ -945,7 +949,11 @@ async function announce($: Engine, before: Snapshot | null, after: Snapshot): Pr
  * Undefined while the session does nothing.
  */
 async function liveWorkOf($: Engine, change: string, now: number): Promise<LiveWork | undefined> {
-  const [agents, reports, live, here] = await Promise.all([read($, agentsAtom), read($, reportsAtom), read($, liveAtom), sessionCwd($)])
+  const [binding, agents, reports, live] = await Promise.all([read($, bindingAtom), read($, agentsAtom), read($, reportsAtom), read($, liveAtom)])
+  // A change bound only as the only active one may be none of the session's work.
+  if (binding.change !== change || !isTakenUpIn(binding)) {
+    return undefined
+  }
   const running = agents.filter(agent => agent.change === change && isRunning(agent))
   const isTurn = isTurnRunning(live)
   const latest = new Map<string, Report>()
@@ -959,7 +967,7 @@ async function liveWorkOf($: Engine, change: string, now: number): Promise<LiveW
     return report.state === 'start' && report.task !== undefined && isReporting ? [{ group: report.group, task: report.task }] : []
   })
   const work: LiveWork = {
-    where: (await repositoryAt($, here).catch(() => undefined))?.name ?? (here.split(/[\\/]/).filter(Boolean).at(-1) ?? here),
+    where: '',
     at: now,
     ...(isCommandTurn(live) && live.command?.change === change ? { command: live.command.name } : {}),
     ...(isTurn ? { isTurnRunning: true } : {}),
@@ -967,7 +975,17 @@ async function liveWorkOf($: Engine, change: string, now: number): Promise<LiveW
     tasks,
   }
 
-  return isWorking(work) ? work : undefined
+  if (!isWorking(work)) {
+    return undefined
+  }
+  // The repository's name, once per folder: git runs only for a session that works.
+  const here = await sessionCwd($)
+  if (liveWhere === undefined || liveWhere.folder !== here) {
+    const name = (await repositoryAt($, here).catch(() => undefined))?.name ?? here.split(/[\\/]/).filter(Boolean).at(-1) ?? here
+    liveWhere = { folder: here, name }
+  }
+
+  return { ...work, where: liveWhere.name }
 }
 
 /**
@@ -976,6 +994,13 @@ async function liveWorkOf($: Engine, change: string, now: number): Promise<LiveW
  */
 async function noteLiveWork($: Engine): Promise<void> {
   const { change } = await read($, bindingAtom)
+  // The session left the change it told the others it works on: that ledger says so at once.
+  if (liveWritten !== undefined && liveWritten.change !== change) {
+    const written = liveWritten
+    liveWritten = undefined
+    sessionId ||= await $.session.id()
+    await clearLiveWork($, written.dir, written.change, sessionId).catch(() => undefined)
+  }
   const now = await $.clock.now()
   const work = change === undefined ? undefined : await liveWorkOf($, change, now)
   const key = work === undefined ? '' : JSON.stringify({ ...work, at: 0, change })
@@ -1000,6 +1025,7 @@ async function flushLedger($: Engine, isForced: boolean, isEnding = false): Prom
   const change = binding.change ?? PRE_CHANGE
   isLedgerDirty = false
   lastLedgerAt = now
+  const live = binding.change === undefined || isEnding ? undefined : await liveWorkOf($, binding.change, now)
   await writeLedger($, project.dir, {
     change,
     sessionId,
@@ -1011,10 +1037,15 @@ async function flushLedger($: Engine, isForced: boolean, isEnding = false): Prom
       .map(agent => ({ id: agent.id, type: agent.type, group: agent.group, usage: agent.usage, totalTokens: agent.totalTokens })),
     repos: binding.change === undefined ? undefined : await withPrFlags($, binding.change, repos[binding.change] ?? []),
     // A session that ends does nothing any more.
-    live: binding.change === undefined || isEnding ? undefined : await liveWorkOf($, binding.change, now),
-  }).catch(() => {
-    isLedgerDirty = true
-  })
+    live,
+  }).then(
+    () => {
+      liveWritten = live === undefined ? undefined : { change, dir: project.dir }
+    },
+    () => {
+      isLedgerDirty = true
+    },
+  )
 }
 
 /**
@@ -1320,6 +1351,8 @@ async function startSession($: Engine, dir: string): Promise<void> {
   lastReposAt = 0
   lastLiveKey = ''
   lastLiveAt = 0
+  liveWritten = undefined
+  liveWhere = undefined
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
   $.clock.after(200, () => {
@@ -1939,7 +1972,8 @@ export const register: Register = (on, options) => {
   })
 
   on('session.end', async ($, e, next) => {
-    isLedgerDirty = true
+    // The ledger that says the session works says once more that it does not.
+    isLedgerDirty ||= liveWritten !== undefined
     await flushLedger($, true, true).catch(() => undefined)
 
     return next(e)
