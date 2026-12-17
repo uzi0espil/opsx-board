@@ -5,7 +5,7 @@
 // condition holds, and draws its part of the pane. Pure: a stage never takes `$`.
 import type { RenderChildren } from 'claude-code'
 
-import type { AgentRun, BoardHints, Flags, Live, MainUsage, Phase, PlanningItem, ReaderDoc, Snapshot, StageKey, TaskGroup } from '../../types'
+import type { AgentRun, BoardHints, Flags, Live, MainUsage, OtherWork, Phase, PlanningItem, ReaderDoc, Snapshot, StageKey, TaskGroup } from '../../types'
 import type { Kit } from '../ui'
 
 export type { StageKey } from '../../types'
@@ -43,6 +43,12 @@ export type GroupView = {
   agents: AgentRun[]
   runningTask?: string
   commit?: string
+  /**
+   * Another session of the change that works on the group now, while this one does not: the
+   * name of its repository, its agent's type or `main`, since when the agent runs, and its task
+   * in progress.
+   */
+  elsewhere?: { where: string; type: string; since?: number; task?: string }
 }
 
 /** The evidence a stage reads: the change, the session, its agents, and the hints of the schema. */
@@ -67,6 +73,8 @@ export type StageContext = {
   isCommandRunning: (phase: Phase) => boolean
   /** A main turn runs now, whatever it is for. */
   isTurnRunning: boolean
+  /** What the other sessions of the change do now. */
+  elsewhere: readonly OtherWork[]
 }
 
 /** What a section may do: show a text in the reader, open a page, fold a row, tell, or show an agent. */

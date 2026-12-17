@@ -4,7 +4,7 @@
 // list, and one file per session, so parallel sessions never write the same file.
 import type { EngineInterface, ModelUsage } from 'claude-code'
 
-import type { AgentRun, Others, Usage, WorkRepo } from '../types'
+import type { AgentRun, LiveWork, OtherWork, Others, Usage, WorkRepo } from '../types'
 
 type Engine = EngineInterface
 
@@ -66,6 +66,46 @@ export type LedgerFile = {
   agents: { id: string; type: string; group?: string; usage: Usage; totalTokens?: number }[]
   /** The other repositories where the session works on the change, besides the one that holds it. */
   repos?: WorkRepo[]
+  /** What the session does for the change now; none while it does nothing. */
+  live?: LiveWork
+}
+
+/** How long the live work of another session holds without a newer write: it writes it every 20 s while it works. */
+export const LIVE_STALE_MS = 90_000
+
+/** What the other sessions of a change do now, as far as their ledgers still hold. */
+export const freshWork = (others: Others, change: string | undefined, now: number): OtherWork[] =>
+  change !== undefined && others.change === change ? (others.live ?? []).filter(work => now - work.at < LIVE_STALE_MS) : []
+
+/** Whether a session's live work holds anything. */
+export const isWorking = (work: LiveWork): boolean =>
+  work.isTurnRunning === true || work.command !== undefined || work.agents.length > 0 || work.tasks.length > 0
+
+/** The live work a ledger names, each field as the board writes it; anything else is none. */
+export const liveOfLedger = (json: unknown): LiveWork | undefined => {
+  if (typeof json !== 'object' || json === null) {
+    return undefined
+  }
+  const { where, at, command, isTurnRunning, agents, tasks } = json as Record<string, unknown>
+  const isText = (value: unknown): value is string => typeof value === 'string' && value !== '' && value.length <= 200 && !/[\r\n]/.test(value)
+  if (!isText(where) || typeof at !== 'number' || !Number.isFinite(at)) {
+    return undefined
+  }
+  const records = (list: unknown): Record<string, unknown>[] =>
+    (Array.isArray(list) ? list : []).filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null).slice(0, 50)
+
+  return {
+    where,
+    at,
+    ...(isText(command) ? { command } : {}),
+    ...(isTurnRunning === true ? { isTurnRunning } : {}),
+    agents: records(agents).flatMap(item =>
+      isText(item.type) && typeof item.startedAt === 'number' && Number.isFinite(item.startedAt)
+        ? [{ type: item.type, startedAt: item.startedAt, ...(isText(item.group) ? { group: item.group } : {}) }]
+        : [],
+    ),
+    tasks: records(tasks).flatMap(item => (isText(item.group) && isText(item.task) ? [{ group: item.group, task: item.task }] : [])),
+  }
 }
 
 /** The repositories a ledger names, each with every field as the board writes it; any other entry is none. */
@@ -196,7 +236,7 @@ export async function claimOldLedgers($: Engine, home: string, dir: string, chan
  */
 export async function readOthers($: Engine, root: string, change: string | undefined, sessionId: string): Promise<Others> {
   const now = await $.clock.now()
-  const others: Others = { usage: zeroUsage(), sessions: 0, activeChanges: [], phases: [], repos: [], change }
+  const others: Others = { usage: zeroUsage(), sessions: 0, activeChanges: [], phases: [], repos: [], live: [], change }
   const phases = new Set<string>()
   const folders = await $.fs.list(root).catch(() => [])
   for (const folder of folders) {
@@ -223,6 +263,10 @@ export async function readOthers($: Engine, root: string, change: string | undef
           others.usage = addUsage(others.usage, addUsage(sumPhases(parsed.main), agents))
           others.sessions += 1
           others.repos = [...(others.repos ?? []), ...reposOfLedger(parsed.repos)]
+          const work = liveOfLedger(parsed.live)
+          if (work !== undefined && now - work.at < LIVE_STALE_MS && isWorking(work)) {
+            others.live = [...(others.live ?? []), { ...work, session: parsed.sessionId }]
+          }
           for (const [phase, usage] of Object.entries(parsed.main)) {
             if (tokensOf(usage) > 0) {
               phases.add(phase)

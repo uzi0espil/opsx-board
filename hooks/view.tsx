@@ -5,9 +5,24 @@
 // values (so the drawing subscribes to them) and hands them here with the actions that write them.
 import type { EngineInterface, RenderChildren, RenderInput } from 'claude-code'
 
-import type { AgentRun, Binding, BoardHints, Flags, Live, MainUsage, Others, PlanningItem, ReaderDoc, Report, SessionFigures, Snapshot, Usage } from '../types'
+import type {
+  AgentRun,
+  Binding,
+  BoardHints,
+  Flags,
+  Live,
+  MainUsage,
+  OtherWork,
+  Others,
+  PlanningItem,
+  ReaderDoc,
+  Report,
+  SessionFigures,
+  Snapshot,
+  Usage,
+} from '../types'
 import { prWords } from './hosts'
-import { PRE_CHANGE, addUsage, agentTokens, sessionUsage, tokensOf } from './ledger'
+import { PRE_CHANGE, addUsage, agentTokens, freshWork, sessionUsage, tokensOf } from './ledger'
 import { currentStage, stageText } from './model'
 import { formatAge, formatDuration, formatTokens, matchChanges, reflowTables } from './parse'
 import { STAGES, flowOf, isHidden, nextStep, stageKind } from './stages'
@@ -156,6 +171,14 @@ function picker($: Engine, e: RenderInput<'Pane'>, binding: Binding, actions: Pa
   )
 }
 
+/** Another session's live work in a few words: its repository, its command, its agents, else that it works. */
+const workText = (work: OtherWork): string => {
+  const agents = work.agents.length === 0 ? undefined : `${work.agents.length} ${work.agents.length === 1 ? 'agent' : 'agents'}`
+  const parts = [work.where, work.command === undefined ? undefined : `/${work.command}`, agents].filter(part => part !== undefined)
+
+  return (parts.length > 1 ? parts : [work.where, 'working']).join(' · ')
+}
+
 export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, actions: PaneActions) {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { binding, snap, live, agents, main, reports, others, figures, folded, expanded, hints, now, openspecAt, rootProblem } = data
@@ -174,9 +197,10 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
   // The snapshot of the bound change, or design mode's (its change ''): never one left from a
   // change the pane no longer shows, whose Next would fill another change's command.
   const shown = snap !== null && snap.change === (change ?? '') ? snap : null
-  const flow = flowOf(shown, live, changeAgents, now, seenPhases, hints)
+  const elsewhere = freshWork(others, change, now)
+  const flow = flowOf(shown, live, changeAgents, now, seenPhases, hints, elsewhere)
   const stages = flow.stages
-  const views = groupViews(shown, changeAgents, reports, live, hints)
+  const views = groupViews(shown, changeAgents, reports, live, hints, elsewhere)
   const next = nextStep(flow)
   const current = currentStage(stages)
 
@@ -389,6 +413,9 @@ export function renderPane($: Engine, e: RenderInput<'Pane'>, data: PaneData, ac
       <Text dimColor wrap="truncate-end">
         {figuresLine}
       </Text>
+      {elsewhere.length === 0 ? null : (
+        <Text color="warning" wrap="truncate-end">{`elsewhere: ${elsewhere.map(workText).join('; ')}`}</Text>
+      )}
       {others.activeChanges.length === 0 ? null : (
         <Text dimColor wrap="truncate-end">{`also active: ${others.activeChanges.join(', ')}`}</Text>
       )}

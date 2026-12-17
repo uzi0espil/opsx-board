@@ -1,6 +1,6 @@
 // The Apply stage: `/opsx:apply` works through the tasks of the change, group by group, often
 // with an agent per group. Its section lists the task groups, their agents, and their commits.
-import type { AgentRun, BoardHints, Live, Report, Snapshot } from '../../types'
+import type { AgentRun, BoardHints, Live, OtherWork, Report, Snapshot } from '../../types'
 import { agentTokens } from '../ledger'
 import { countDone, formatDuration, formatTokens } from '../parse'
 import { GROUP_COLOR, GROUP_GLYPH, INDENT, MARK_COLOR, TASK_GLYPH, TREE_INDENT, branch, clip, elapsed, fit, hoverCard, wrapWords } from '../ui'
@@ -40,13 +40,30 @@ export const tasksNote = (ctx: StageContext): string => {
   return total > 0 && done === total ? 'the tasks are done' : `${done} of ${total} tasks done`
 }
 
-/** The task groups of a change as the Apply section shows them. */
+/** Another session's work on a task group: its agent on the group, else its task in progress there. */
+const workOn = (elsewhere: readonly OtherWork[], group: string): GroupView['elsewhere'] => {
+  for (const work of elsewhere) {
+    const agent = work.agents.find(item => item.group === group)
+    const task = work.tasks.find(item => item.group === group)?.task
+    if (agent !== undefined || task !== undefined) {
+      return { where: work.where, type: agent?.type ?? 'main', since: agent?.startedAt, ...(task === undefined ? {} : { task }) }
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * The task groups of a change as the Apply section shows them. `elsewhere`: what the other
+ * sessions of the change do now; a group one of them works on runs, while this session does not.
+ */
 export const groupViews = (
   snap: Snapshot | null,
   agents: readonly AgentRun[],
   reports: readonly Report[],
   live: Live,
   hints: BoardHints | null = null,
+  elsewhere: readonly OtherWork[] = [],
 ): GroupView[] => {
   const isDesignRevising = live.designRuns.some(run => run.mode === 'update') && isDesigning(live, hints)
 
@@ -57,10 +74,11 @@ export const groupViews = (
     const isLive = own.some(isRunning)
     const latest = [...reports].reverse().find(report => report.group === group.num)
     const runningTask = latest?.state === 'start' ? latest.task : undefined
+    const other = isLive || runningTask !== undefined ? undefined : workOn(elsewhere, group.num)
     const state: GroupState =
       total > 0 && done === total
         ? 'done'
-        : isLive || runningTask !== undefined
+        : isLive || runningTask !== undefined || other !== undefined
           ? isDesignRevising
             ? 'paused'
             : 'running'
@@ -69,7 +87,7 @@ export const groupViews = (
             : 'pending'
     const commit = snap?.commits.find(c => c.kind === 'task' && c.group === group.num)?.hash
 
-    return { group, done, total, state, agents: own, runningTask, commit }
+    return { group, done, total, state, agents: own, runningTask, commit, ...(other === undefined ? {} : { elsewhere: other }) }
   })
 }
 
@@ -95,8 +113,15 @@ export const applyStage: StageKind = {
     const { done, total } = taskCount(ctx)
     const commits = snap?.commits ?? []
     const isRun = isApplyRun(live, snap)
+    // Another session that applies the change, by its command, an agent on a group, or a task.
+    const isAppliedElsewhere = ctx.elsewhere.some(
+      work => work.command === 'opsx:apply' || work.tasks.length > 0 || work.agents.some(agent => agent.group !== undefined),
+    )
     const applyRunning =
-      isRun || agents.some(agent => agent.phase === 'apply' && isRunning(agent)) || commits.some(commit => commit.kind === 'artifacts' || commit.kind === 'task')
+      isRun ||
+      isAppliedElsewhere ||
+      agents.some(agent => agent.phase === 'apply' && isRunning(agent)) ||
+      commits.some(commit => commit.kind === 'artifacts' || commit.kind === 'task')
 
     return {
       key: 'apply',
@@ -183,13 +208,17 @@ export const applyStage: StageKind = {
       views.flatMap(view => {
         const latest = view.agents.at(-1)
         const tokens = view.agents.reduce((sum, agent) => sum + agentTokens(agent), 0)
-        const isLive = latest !== undefined && isRunning(latest)
+        const other = view.elsewhere
+        const isLive = (latest !== undefined && isRunning(latest)) || other !== undefined
+        // Another session's work: its repository, its agent or the main session, and how long.
         const who =
-          latest === undefined
-            ? (view.commit ?? '')
-            : `${clip(latest.type, 16)} ${formatTokens(tokens)}${
-                isLive ? ` ${formatDuration(elapsed(latest, now))}` : view.commit === undefined ? '' : ` ${view.commit}`
-              }`
+          other !== undefined
+            ? `${clip(other.where, 12)} · ${clip(other.type, 16)}${other.since === undefined ? '' : ` ${formatDuration(now - other.since)}`}`
+            : latest === undefined
+              ? (view.commit ?? '')
+              : `${clip(latest.type, 16)} ${formatTokens(tokens)}${
+                  isLive ? ` ${formatDuration(elapsed(latest, now))}` : view.commit === undefined ? '' : ` ${view.commit}`
+                }`
         const head = [
           <Text color={GROUP_COLOR[view.state]}>{`${GROUP_GLYPH[view.state]} `}</Text>,
           <Text mono dimColor>{` ${view.group.num.padStart(2)} `}</Text>,
@@ -208,7 +237,7 @@ export const applyStage: StageKind = {
         // The row folds its tasks; the agent cell, a press target of its own, opens the agent.
         // With no agent, the cell holds the commit and is part of the row.
         const row =
-          latest === undefined ? (
+          latest === undefined || other !== undefined ? (
             <Button key={`group:${view.group.num}`} plain onPress={toggleGroup(view)}>
               {head}
               {'  '}
@@ -234,9 +263,10 @@ export const applyStage: StageKind = {
           row,
           <Box flexDirection="column" paddingLeft={TREE_INDENT - INDENT} marginBottom={1}>
             {view.group.tasks.map((task, index) => {
-              const isActive = view.runningTask === task.id && task.mark !== 'x'
+              const isOwn = view.runningTask === task.id
+              const isActive = (isOwn || other?.task === task.id) && task.mark !== 'x'
               const glyph = isActive ? '▶' : (TASK_GLYPH[task.mark] ?? '○')
-              const reporter = isActive ? `  ← ${latest?.type ?? 'agent'}` : ''
+              const reporter = isActive ? `  ← ${isOwn ? (latest?.type ?? 'agent') : (other?.where ?? 'agent')}` : ''
               // branch (2) + glyph and its gap (3) + " id " — where the task text starts.
               const lead = 5 + task.id.length + 2
               const textWidth = Math.max(10, rowWidth - lead - reporter.length)

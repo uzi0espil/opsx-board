@@ -12,6 +12,7 @@ import type {
   DesignView,
   Flags,
   Live,
+  LiveWork,
   MainUsage,
   OpenSpecRoot,
   Others,
@@ -31,7 +32,9 @@ import {
   agentTokens,
   boardHome,
   claimOldLedgers,
+  freshWork,
   fromModelUsage,
+  isWorking,
   mergeRepos,
   projectLedgers,
   readOthers,
@@ -43,7 +46,7 @@ import {
 import { currentStage, phaseOfStage, statusLine } from './model'
 import { flowOf, nextStep, stagesOf } from './stages'
 import { groupViews } from './stages/apply'
-import { findingsNote, isApplyRun, isDesigning, isExploring } from './stages/evidence'
+import { findingsNote, isApplyRun, isCommandTurn, isDesigning, isExploring, isRunning, isTurnRunning } from './stages/evidence'
 import { prWords, readBranchPullRequest, remoteHostOf } from './hosts'
 import {
   changeFromArgs,
@@ -151,6 +154,11 @@ let lastGitAt = 0
 let lastPrAt = 0
 // When the board last asked the hosts of the change's other repositories for their pull requests.
 let lastReposAt = 0
+// What this session last told the other sessions it does, and when.
+let lastLiveKey = ''
+let lastLiveAt = 0
+// How often a session that works writes its ledger again, so the others see it still works.
+const LIVE_BEAT_MS = 20_000
 let lastLedgerAt = 0
 let isLedgerDirty = false
 let isRefreshing = false
@@ -594,6 +602,7 @@ async function readRepoPrs(
 
 async function tick($: Engine): Promise<void> {
   const isMoved = await followCwd($)
+  await noteLiveWork($).catch(() => undefined)
   void flushLedger($, false)
   await refresh($, isMoved ? { isForced: true, isGit: true, isPr: true } : {})
 }
@@ -633,12 +642,13 @@ async function currentPhase($: Engine): Promise<Phase> {
 }
 
 async function showStatus($: Engine): Promise<void> {
-  const [snap, live, agents, reports, binding] = await Promise.all([
+  const [snap, live, agents, reports, binding, others] = await Promise.all([
     read($, snapshotAtom),
     read($, liveAtom),
     read($, agentsAtom),
     read($, reportsAtom),
     read($, bindingAtom),
+    read($, othersAtom),
   ])
   const now = await $.clock.now()
   const hints = await read($, hintsAtom)
@@ -646,8 +656,9 @@ async function showStatus($: Engine): Promise<void> {
   const shown = snap !== null && snap.change === binding.change ? snap : null
   // The flow and the next step the pane draws: the phases with tokens only tell whether
   // Explore ran, which moves neither the current stage nor Next.
-  const flow = flowOf(shown, live, own, now, [], hints)
-  $.ui.status(statusLine(shown, flow.stages, groupViews(shown, own, reports, live, hints), live, nextStep(flow)))
+  const elsewhere = freshWork(others, binding.change, now)
+  const flow = flowOf(shown, live, own, now, [], hints, elsewhere)
+  $.ui.status(statusLine(shown, flow.stages, groupViews(shown, own, reports, live, hints, elsewhere), live, nextStep(flow)))
 }
 
 /** A toast about the workflow. */
@@ -671,6 +682,10 @@ async function openPane($: Engine): Promise<void> {
 async function bind($: Engine, change: string, source: BindingSource, isTaking = source !== 'list'): Promise<boolean> {
   if (!isChangeName(change)) {
     return false
+  }
+  // Another change: what its other sessions did and do now is read at once, not at the next round.
+  if ((await read($, bindingAtom)).change !== change) {
+    $.clock.after(100, () => void refreshOthers($))
   }
   await update($, bindingAtom, b => ({
     ...b,
@@ -923,7 +938,55 @@ async function announce($: Engine, before: Snapshot | null, after: Snapshot): Pr
   }
 }
 
-async function flushLedger($: Engine, isForced: boolean): Promise<void> {
+/**
+ * What the session does for the change now, for the other sessions of the change: the agents
+ * that run for it, the tasks in progress, and the workflow command whose turn runs. A task is in
+ * progress while the one that reported it works: its agent, or the main turn it came in.
+ * Undefined while the session does nothing.
+ */
+async function liveWorkOf($: Engine, change: string, now: number): Promise<LiveWork | undefined> {
+  const [agents, reports, live, here] = await Promise.all([read($, agentsAtom), read($, reportsAtom), read($, liveAtom), sessionCwd($)])
+  const running = agents.filter(agent => agent.change === change && isRunning(agent))
+  const isTurn = isTurnRunning(live)
+  const latest = new Map<string, Report>()
+  for (const report of reports) {
+    latest.set(report.group, report)
+  }
+  const tasks = [...latest.values()].flatMap(report => {
+    const isReporting =
+      report.agentId === undefined ? isTurn && report.at >= (live.turnAt ?? 0) : running.some(agent => agent.id === report.agentId)
+
+    return report.state === 'start' && report.task !== undefined && isReporting ? [{ group: report.group, task: report.task }] : []
+  })
+  const work: LiveWork = {
+    where: (await repositoryAt($, here).catch(() => undefined))?.name ?? (here.split(/[\\/]/).filter(Boolean).at(-1) ?? here),
+    at: now,
+    ...(isCommandTurn(live) && live.command?.change === change ? { command: live.command.name } : {}),
+    ...(isTurn ? { isTurnRunning: true } : {}),
+    agents: running.map(agent => ({ type: agent.type, startedAt: agent.startedAt, ...(agent.group === undefined ? {} : { group: agent.group }) })),
+    tasks,
+  }
+
+  return isWorking(work) ? work : undefined
+}
+
+/**
+ * Marks the ledger for writing when what the session does changes, and every LIVE_BEAT_MS while
+ * it works: the other sessions take live work that is not written again for a while as ended.
+ */
+async function noteLiveWork($: Engine): Promise<void> {
+  const { change } = await read($, bindingAtom)
+  const now = await $.clock.now()
+  const work = change === undefined ? undefined : await liveWorkOf($, change, now)
+  const key = work === undefined ? '' : JSON.stringify({ ...work, at: 0, change })
+  if (key !== lastLiveKey || (work !== undefined && now - lastLiveAt >= LIVE_BEAT_MS)) {
+    lastLiveKey = key
+    lastLiveAt = now
+    isLedgerDirty = true
+  }
+}
+
+async function flushLedger($: Engine, isForced: boolean, isEnding = false): Promise<void> {
   const now = await $.clock.now()
   if (!isLedgerDirty || (!isForced && now - lastLedgerAt < LEDGER_MS)) {
     return
@@ -947,6 +1010,8 @@ async function flushLedger($: Engine, isForced: boolean): Promise<void> {
       .filter(agent => (agent.change ?? PRE_CHANGE) === change)
       .map(agent => ({ id: agent.id, type: agent.type, group: agent.group, usage: agent.usage, totalTokens: agent.totalTokens })),
     repos: binding.change === undefined ? undefined : await withPrFlags($, binding.change, repos[binding.change] ?? []),
+    // A session that ends does nothing any more.
+    live: binding.change === undefined || isEnding ? undefined : await liveWorkOf($, binding.change, now),
   }).catch(() => {
     isLedgerDirty = true
   })
@@ -1253,6 +1318,8 @@ async function startSession($: Engine, dir: string): Promise<void> {
   commonDirs.clear()
   closedReads.length = 0
   lastReposAt = 0
+  lastLiveKey = ''
+  lastLiveAt = 0
   $.clock.every(TICK_MS, () => void tick($))
   $.clock.every(GIT_MS, () => void refreshOthers($))
   $.clock.after(200, () => {
@@ -1872,7 +1939,8 @@ export const register: Register = (on, options) => {
   })
 
   on('session.end', async ($, e, next) => {
-    await flushLedger($, true).catch(() => undefined)
+    isLedgerDirty = true
+    await flushLedger($, true, true).catch(() => undefined)
 
     return next(e)
   })

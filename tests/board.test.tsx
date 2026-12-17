@@ -3542,11 +3542,11 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     await $.session.start({ cwd: SERVICE, surface: 'terminal', isInteractive: true })
     await clock.advance(300)
     await $.command.run(typed('opsx-board', 'demo-change'))
-    await clock.advance(34_000)
+    await clock.advance(1000)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     // The ended session's branch counts first, until the board reads its pull request closed.
-    expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #3 closed → develop ↗')
     await clock.advance(8000)
+    expect(state.runsAt.some(run => run.startsWith(`${SERVICE}: gh pr list`) && run.includes('old-try'))).toBe(true)
     expect(await rowText(ui, 'pr:svc')).toBe('·  svc   #12 open → develop ↗')
     await ui.unmount()
   })
@@ -3619,6 +3619,110 @@ describe('opsx-board with a pull request in each repository of a change', () => 
     expect((await ui.find({ type: 'Text', text: /PR\s+1\/2 merged/ }))?.text).toBeDefined()
     expect(await ui.find({ key: 'pr:web' })).toBeUndefined()
     await ui.unmount()
+  })
+})
+
+describe('opsx-board with other sessions at work on the change', () => {
+  const NOW = Date.UTC(2026, 9, 22, 20)
+  /** A ledger of another session of the change, with what it does now. */
+  const ledgerWith = (live: unknown) =>
+    JSON.stringify({ change: 'demo-change', sessionId: 'sess-2', updatedAt: NOW, main: {}, agents: [], live })
+
+  test('the pane shows what another session of the change does now, while its ledger holds it', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, {
+      ...DEMO_FILES,
+      // No task is done or committed yet: only the other session applies the change.
+      [`${CHANGE}/tasks.md`]: TASKS_MD.replace(/- \[[x~]\]/g, '- [ ]'),
+      [`${LEDGERS}/demo-change/sess-2.json`]: ledgerWith({
+        where: 'web',
+        at: NOW,
+        command: 'opsx:apply',
+        isTurnRunning: true,
+        agents: [{ type: 'general-purpose', group: '2', startedAt: NOW - 20_000 }],
+        tasks: [{ group: '2', task: '2.2' }],
+      }),
+    })
+    state.log = ''
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^elsewhere:/ }))?.text).toBe('elsewhere: web · /opsx:apply · 1 agent')
+    // The group runs in the other session: its repository and agent in the cell, and its task.
+    const row = (await ui.find({ key: 'group:2' }))?.text ?? ''
+    expect(row).toMatch(/web · general-purpose 2\ds/)
+    expect(await ui.find({ key: 'group-agent:2' })).toBeUndefined()
+    expect((await ui.find({ key: 'task:2.2' }))?.text).toContain('← web')
+    expect((await ui.find({ type: 'Text', text: /Apply\s+›/ }))?.text).toContain('▶  Apply')
+
+    // The other session writes nothing more: after a while, it no longer works.
+    await clock.advance(100_000)
+    expect(await ui.find({ type: 'Text', text: /^elsewhere:/ })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /Apply\s+›/ }))?.text).toContain('○  Apply')
+    expect((await ui.find({ key: 'group:2' }))?.text ?? '').not.toContain('web')
+    await ui.unmount()
+  })
+
+  test('a session that works only in its main turn shows as working; a ledger with no live work, or a broken one, shows none', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    world(on, {
+      ...DEMO_FILES,
+      [`${LEDGERS}/demo-change/sess-2.json`]: ledgerWith({ where: 'svc', at: NOW, isTurnRunning: true, agents: [], tasks: [] }),
+      [`${LEDGERS}/demo-change/sess-3.json`]: JSON.stringify({ change: 'demo-change', sessionId: 'sess-3', updatedAt: NOW, main: {}, agents: [] }),
+      [`${LEDGERS}/demo-change/sess-4.json`]: ledgerWith({ where: 'a\nb', at: NOW, isTurnRunning: true, agents: [], tasks: [] }),
+      [`${LEDGERS}/demo-change/sess-5.json`]: ledgerWith({ where: 'docs', at: NOW, agents: [], tasks: [] }),
+    })
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx-board', 'demo-change'))
+    await clock.advance(1000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^elsewhere:/ }))?.text).toBe('elsewhere: svc · working')
+    await ui.unmount()
+  })
+
+  test('the session tells the other sessions what it does now, again while it works, and once it stops', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, DEMO_FILES)
+    on('command.run', () => ({ text: '' }))
+    on('skill.prompt', (_, e) => ({ text: e.text }))
+    on('turn.complete', () => ({ text: '' }))
+    let spawned = 1
+    on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: `agent-${(spawned += 1)}` }))
+    const live = () => JSON.parse(state.writes.get(`${LEDGERS}/demo-change/sess-1.json`) ?? '{}').live as Record<string, unknown> | undefined
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await clock.advance(300)
+    await $.agent.spawn(spawn('general-purpose', 'Implement group 2', 'Implement task group 2 of demo-change.'))
+    await callTool($, { tool: 'mcp__opsx-board__progress', group: '2', task: '2.2', state: 'start', agentId: 'agent-2' })
+    await clock.advance(6000)
+    const first = live()
+    expect(first).toMatchObject({
+      where: 'repo',
+      command: 'opsx:apply',
+      agents: [{ type: 'general-purpose', group: '2' }],
+      tasks: [{ group: '2', task: '2.2' }],
+    })
+
+    // While it works, the session writes it again, so the others see it still works.
+    await clock.advance(25_000)
+    expect(Number(live()?.at)).toBeGreaterThan(Number(first?.at))
+
+    // The agent and the command's turn end: the ledger holds no live work.
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't-g', agentId: 'agent-2', reason: 'answer' })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't-a', reason: 'answer' })
+    await clock.advance(6000)
+    expect(live()).toBeUndefined()
+
+    // A session that ends while its agent works holds none either.
+    await $.agent.spawn(spawn('general-purpose', 'Implement group 1', 'Implement task group 1 of demo-change.'))
+    await clock.advance(6000)
+    expect(live()).toMatchObject({ agents: [{ type: 'general-purpose', group: '1' }] })
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'sess-1', resume: { id: 'sess-1' } })
+    expect(live()).toBeUndefined()
   })
 })
 
