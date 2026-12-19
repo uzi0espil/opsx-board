@@ -538,6 +538,19 @@ async function collectTasks($: Engine, cwd: string, dir: string, schema: string)
 }
 
 /**
+ * The task groups that a change folder holds now, read again without waiting for a refresh: a
+ * task an agent just added counts at once. None in design mode, where the snapshot has no folder.
+ */
+export async function readTaskGroups($: Engine, snap: Pick<Snapshot, 'root' | 'dir' | 'schema'>): Promise<TaskGroup[]> {
+  if (snap.dir === '') {
+    return []
+  }
+  const schema = snap.schema ?? (await projectSchema($, snap.root))
+
+  return (await collectTasks($, snap.root, snap.dir, schema)).groups
+}
+
+/**
  * The tasks done and the tasks of an active change, as the board counts them: from the files
  * its schema's `apply.tracks` names. Reads no CLI, so the picker can ask for every change.
  */

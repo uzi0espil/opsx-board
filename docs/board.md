@@ -323,6 +323,22 @@ the exact task in progress. The agents `Explore`, `Plan`, `claude-code-guide`, a
 the agents in `apply.skipReportAgents` of the hints. The setting `reportTool` in `/config` stops these requests. The pane then
 infers the group from the agent's prompt.
 
+The tool checks each report and refuses only what cannot be right. It records nothing and
+answers with an error when the report names a change that does not exist, or, for the change
+that the pane shows, a task group that the change does not have or a task of another group.
+The error lists the groups or the tasks, so the agent can correct the report, and tells it to go
+on with its task when it cannot. Before it refuses, the board reads the task files again, so a
+group that the agent just added counts at once. A task list without numbered groups, or with
+task ids that the board cannot read, refutes no group and no task. A task id of its own group,
+such as 2.9 of group 2, counts: the agent may have added it in a worktree of its own. A report
+of another change that exists, such as one from an agent that still applies a change while the
+pane shows another, counts for that change.
+
+A started task shows as in progress while the one that reported it works: its subagent, or the
+main turn that the report came in. A `start` without a `done` ends with that agent or turn. An
+agent that ended a turn works again when it starts another, as a teammate does when a message
+wakes it. A report belongs to its change, so another change that the pane shows does not show it.
+
 The request to the main agent rides on `/opsx:apply` as hidden context. A managed plugin can skip
 the `skill.prompt` hooks of other plugins, so the plugin does not use that hook.
 

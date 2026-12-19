@@ -7,7 +7,7 @@ import { GROUP_COLOR, GROUP_GLYPH, INDENT, MARK_COLOR, TASK_GLYPH, TREE_INDENT, 
 import type { GroupState, GroupView, NextStep, PaneContext, Stage, StageContext, StageKind } from './base'
 import { stageOf } from './base'
 import { designPending } from './design'
-import { hasApplyWork, isApplyRefused, isApplyRun, isCommandFor, isDesigning, isRunning } from './evidence'
+import { hasApplyWork, isApplyRefused, isApplyRun, isCommandFor, isDesigning, isReporterWorking, isReportOf, isRunning } from './evidence'
 
 /**
  * Apply has started: the change is archived, it has apply work, or the last workflow command
@@ -56,6 +56,7 @@ const workOn = (elsewhere: readonly OtherWork[], group: string): GroupView['else
 /**
  * The task groups of a change as the Apply section shows them. `elsewhere`: what the other
  * sessions of the change do now; a group one of them works on runs, while this session does not.
+ * A task reported started runs while the one that reported it works.
  */
 export const groupViews = (
   snap: Snapshot | null,
@@ -66,14 +67,15 @@ export const groupViews = (
   elsewhere: readonly OtherWork[] = [],
 ): GroupView[] => {
   const isDesignRevising = live.designRuns.some(run => run.mode === 'update') && isDesigning(live, hints)
+  const ofChange = reports.filter(report => isReportOf(report, snap?.change))
 
   return (snap?.groups ?? []).map(group => {
     const done = countDone(group)
     const total = group.tasks.length
     const own = agents.filter(agent => agent.group === group.num && agent.change === snap?.change)
     const isLive = own.some(isRunning)
-    const latest = [...reports].reverse().find(report => report.group === group.num)
-    const runningTask = latest?.state === 'start' ? latest.task : undefined
+    const latest = [...ofChange].reverse().find(report => report.group === group.num)
+    const runningTask = latest?.state === 'start' && isReporterWorking(latest, agents, live) ? latest.task : undefined
     const other = isLive || runningTask !== undefined ? undefined : workOn(elsewhere, group.num)
     const state: GroupState =
       total > 0 && done === total

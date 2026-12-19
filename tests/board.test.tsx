@@ -3788,6 +3788,124 @@ describe('opsx-board with other sessions at work on the change', () => {
     expect(ledgerOf('demo-change').live).toBeUndefined()
     expect(ledgerOf('demo-change').main).toEqual(tokens)
   })
+
+  test('the progress tool refuses a report that cannot be right, and takes one it cannot refute', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, {
+      ...DEMO_FILES,
+      [`${CWD}/openspec/changes/other-change/proposal.md`]: '## Why\n',
+      [`${CWD}/openspec/changes/other-change/tasks.md`]: '## 2. Other work\n\n- [ ] 2.2 Do the other work.\n',
+    })
+    on('command.run', () => ({ text: '' }))
+    on('skill.prompt', (_, e) => ({ text: e.text }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    const report = (fields: Record<string, unknown>) =>
+      callTool($, { tool: 'mcp__opsx-board__progress', change: 'demo-change', state: 'start', ...fields }) as Promise<{ deny?: string; result?: unknown }>
+    const status = async () => {
+      await clock.advance(300)
+
+      return state.statuses.at(-1) ?? ''
+    }
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await $.turn.start({ text: 'Apply the tasks yourself.', turnId: 't-a' })
+
+    // Each refusal says why, what the change holds, and how to go on.
+    expect((await report({ change: 'no-such-change', group: '2', task: '2.2' })).deny).toContain('No change "no-such-change" here')
+    expect((await report({ group: '7', task: '7.1' })).deny).toContain('Change "demo-change" has no task group "7". Its groups: 0, 1, 2, 11.')
+    const misplaced = (await report({ group: '2', task: '11.11' })).deny ?? ''
+    expect(misplaced).toContain('Task "11.11" is not in task group "2" of change "demo-change". Its tasks: 2.1, 2.2, 2.3. Nothing was recorded.')
+    expect(misplaced).toContain('go on with your task')
+    // None of them is recorded: no group runs.
+    expect(await status()).not.toMatch(/G\d+ ▶/)
+
+    // A report of another change that exists counts for that change, not for the one shown.
+    expect(await report({ change: 'other-change', group: '2', task: '2.2' })).toMatchObject({ result: 'ok' })
+    expect(await status()).not.toMatch(/G\d+ ▶/)
+
+    // Group 2 as `Group 2` or `2.`, and a task id of group 2 that the file lacks, count.
+    expect(await report({ group: 'Group 2', task: '2.9' })).toMatchObject({ result: 'ok' })
+    expect(await status()).toContain('G2 ▶')
+    expect(await report({ group: '2.', task: '2.9', state: 'done' })).toMatchObject({ result: 'ok' })
+
+    // A group the agent just added counts before the board reads the file again.
+    state.files.set(`${CHANGE}/tasks.md`, `${TASKS_MD}\n## 12. The docs\n\n- [ ] 12.1 Write the docs.\n`)
+    expect(await report({ group: '12', task: '12.1' })).toMatchObject({ result: 'ok' })
+    // Task ids the board cannot read, or no numbered groups, refute no task and no group.
+    state.files.set(`${CHANGE}/tasks.md`, '## 2. Work\n\n- [ ] 2.1: Do one thing.\n')
+    expect(await report({ group: '2', task: '3.1' })).toMatchObject({ result: 'ok' })
+    state.files.set(`${CHANGE}/tasks.md`, '- [ ] Do one thing.\n')
+    expect(await report({ group: '5', task: '5.1' })).toMatchObject({ result: 'ok' })
+  })
+
+  test('an agent that a message wakes works again, and its started task runs again', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, DEMO_FILES)
+    on('command.run', () => ({ text: '' }))
+    on('skill.prompt', (_, e) => ({ text: e.text }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'agent-2' }))
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await $.agent.spawn(spawn('general-purpose', 'Implement group 2', 'Implement task group 2 of demo-change.'))
+    await callTool($, { tool: 'mcp__opsx-board__progress', change: 'demo-change', group: '2', task: '2.2', state: 'start', agentId: 'agent-2' })
+    await clock.advance(300)
+    expect(state.statuses.at(-1)).toContain('G2 ▶')
+    // Its turn ends with no "done": nothing runs.
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't-g', agentId: 'agent-2', reason: 'answer' })
+    await clock.advance(300)
+    expect(state.statuses.at(-1)).not.toContain('G2 ▶')
+    // A message wakes it: it works on the task again.
+    await $.turn.start({ text: 'A message from the lead.', turnId: 't-h', agentId: 'agent-2' })
+    await clock.advance(300)
+    expect(state.statuses.at(-1)).toContain('G2 ▶')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ key: 'task:2.2' }))?.text).toMatch(/▶ +2\.2/)
+    await ui.unmount()
+  })
+
+  test('a reported task runs while its turn runs, and only on its own change', async ($, on) => {
+    const clock = mock.clock(on, { now: NOW })
+    const state = world(on, {
+      ...DEMO_FILES,
+      [`${CWD}/openspec/changes/other-change/proposal.md`]: '## Why\n',
+      [`${CWD}/openspec/changes/other-change/tasks.md`]: '## 2. Other work\n\n- [ ] 2.2 Do the other work.\n',
+    })
+    on('command.run', () => ({ text: '' }))
+    on('skill.prompt', (_, e) => ({ text: e.text }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    const start = () => callTool($, { tool: 'mcp__opsx-board__progress', change: 'demo-change', group: '2', task: '2.2', state: 'start' })
+    await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    await clock.advance(300)
+    await $.command.run(typed('opsx:apply', 'demo-change'))
+    await $.turn.start({ text: 'Apply group 2 yourself.', turnId: 't-a' })
+    expect(await start()).toMatchObject({ result: 'ok' })
+    await clock.advance(300)
+    expect(state.statuses.at(-1)).toContain('G2 ▶')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ key: 'task:2.2' }))?.text).toMatch(/▶ +2\.2/)
+    await ui.unmount()
+
+    // The turn ends with no "done": the task no longer runs.
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't-a', reason: 'aborted' })
+    await clock.advance(300)
+    expect(state.statuses.at(-1)).not.toContain('G2 ▶')
+
+    // Started again in the next turn, it does not run on the change the session moves to.
+    await $.turn.start({ text: 'Go on with group 2.', turnId: 't-b' })
+    expect(await start()).toMatchObject({ result: 'ok' })
+    await clock.advance(300)
+    expect(state.statuses.at(-1)).toContain('G2 ▶')
+    await $.command.run(typed('opsx-board', 'other-change'))
+    await clock.advance(6000)
+    expect(state.statuses.at(-1)).toContain('opsx other-change')
+    expect(state.statuses.at(-1)).not.toContain('G2 ▶')
+  })
 })
 
 describe('opsx-board options', () => {

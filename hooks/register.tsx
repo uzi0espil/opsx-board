@@ -23,6 +23,7 @@ import type {
   Report,
   SessionFigures,
   Snapshot,
+  TaskGroup,
   Usage,
   WorkRepo,
 } from '../types'
@@ -47,7 +48,7 @@ import {
 import { currentStage, phaseOfStage, statusLine } from './model'
 import { flowOf, nextStep, stagesOf } from './stages'
 import { groupViews } from './stages/apply'
-import { findingsNote, isApplyRun, isCommandTurn, isDesigning, isExploring, isRunning, isTurnRunning } from './stages/evidence'
+import { findingsNote, isApplyRun, isCommandTurn, isDesigning, isExploring, isReporterWorking, isReportOf, isRunning, isTurnRunning } from './stages/evidence'
 import { prWords, readBranchPullRequest, remoteHostOf } from './hosts'
 import {
   changeFromArgs,
@@ -82,6 +83,7 @@ import {
   openExternal,
   projectSchema,
   readFile,
+  readTaskGroups,
   signature,
 } from './sources'
 import { PANE, renderPane, renderReader } from './view'
@@ -182,11 +184,11 @@ const applyNote = (change: string) => `
 A status pane shows this run. While you implement OpenSpec change \`${change}\`:
 - Before you start a task that you run yourself (for example group 0 or the Verification group), call \`${TOOL_NAME}\` with \`{"change": "${change}", "group": "<N>", "task": "<N.M>", "state": "start"}\`, and call it with \`"state": "done"\` after the task.
 - The subagents of the task groups get the same instruction from the pane. You do not need to repeat it in their prompts.
-The tool only updates the display. It returns "ok" and changes no file.`
+The tool only updates the display and changes no file. It returns "ok", or an error when the change, group or task cannot be right. A refused report records nothing: correct it and call the tool again, or, if you cannot, go on with the task.`
 
 const subagentNote = (change: string) => `
 
-[opsx-board] While you work on OpenSpec change "${change}": before each task, call the tool ${TOOL_NAME} with {"change": "${change}", "group": "<N>", "task": "<N.M>", "state": "start"}, and after it, call the tool again with "state": "done". If you are blocked, use "state": "blocked" and a short "note". The tool only updates a status display and returns "ok".`
+[opsx-board] While you work on OpenSpec change "${change}": before each task, call the tool ${TOOL_NAME} with {"change": "${change}", "group": "<N>", "task": "<N.M>", "state": "start"}, and after it, call the tool again with "state": "done". If you are blocked, use "state": "blocked" and a short "note". The tool only updates a status display. It returns "ok", or an error when the change, group or task cannot be right: then correct it and call the tool again, or, if you cannot, go on with the task.`
 
 async function sessionCwd($: Engine): Promise<string> {
   cwd ||= await $.session.cwd()
@@ -958,14 +960,13 @@ async function liveWorkOf($: Engine, change: string, now: number): Promise<LiveW
   const isTurn = isTurnRunning(live)
   const latest = new Map<string, Report>()
   for (const report of reports) {
-    latest.set(report.group, report)
+    if (isReportOf(report, change)) {
+      latest.set(report.group, report)
+    }
   }
-  const tasks = [...latest.values()].flatMap(report => {
-    const isReporting =
-      report.agentId === undefined ? isTurn && report.at >= (live.turnAt ?? 0) : running.some(agent => agent.id === report.agentId)
-
-    return report.state === 'start' && report.task !== undefined && isReporting ? [{ group: report.group, task: report.task }] : []
-  })
+  const tasks = [...latest.values()].flatMap(report =>
+    report.state === 'start' && report.task !== undefined && isReporterWorking(report, running, live) ? [{ group: report.group, task: report.task }] : [],
+  )
   const work: LiveWork = {
     where: '',
     at: now,
@@ -1320,7 +1321,7 @@ async function startSession($: Engine, dir: string): Promise<void> {
     await $.tool.register({
       name: TOOL,
       description:
-        'Report OpenSpec task progress to the opsx-board status pane. Call it with state "start" before a task of an OpenSpec change and "done" after it. It only updates a display and returns "ok".',
+        'Report OpenSpec task progress to the opsx-board status pane. Call it with state "start" before a task of an OpenSpec change and "done" after it. It only updates a display. It returns "ok", or an error when the change, group or task cannot be right.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1730,15 +1731,86 @@ async function noteRead($: Engine, path: string | undefined, agentId: string | u
   }
 }
 
-type ProgressInput = { agentId?: string; group?: unknown; task?: unknown; state?: unknown; note?: unknown }
+type ProgressInput = { agentId?: string; change?: unknown; group?: unknown; task?: unknown; state?: unknown; note?: unknown }
 
-async function noteProgress($: Engine, input: ProgressInput): Promise<void> {
+// The fields of a report as the board reads them: an empty value as none, and a group as `2` also
+// when written `G2`, `Group 2` or `2.`.
+const textOf = (value: unknown): string | undefined => {
+  const text = value === undefined || value === null ? '' : String(value).trim()
+
+  return text === '' ? undefined : text
+}
+const groupOf = (input: ProgressInput): string =>
+  (textOf(input.group) ?? '')
+    .replace(/^(?:group\s*|g)/i, '')
+    .replace(/\.$/, '')
+
+// How many group numbers or task ids a refusal lists.
+const LISTED = 20
+const listOf = (ids: readonly string[]): string => (ids.length > LISTED ? `${ids.slice(0, LISTED).join(', ')}, …` : ids.join(', '))
+const GO_ON = 'If you cannot correct it, go on with your task: the report only feeds a display.'
+
+/**
+ * A progress report as the board takes it, with the change it is about, or why the board
+ * refuses it. It refuses a change that does not exist, and, for the change the session shows, a
+ * task group it does not have or a task of another group. A report of another change, such as
+ * one an agent still applies while the pane shows another, counts for that change.
+ *
+ * The check refuses only what cannot be right. The snapshot may be older than a task the agent
+ * just added, so the task files decide a miss. A task list without numbered groups, or with ids
+ * the parse made up, cannot refute a group or a task. A task id of its own group, such as 2.9 of
+ * group 2, may be one that the agent added in a worktree of its own, which the board does not read.
+ */
+async function checkReport($: Engine, input: ProgressInput): Promise<{ refusal: string } | { change: string | undefined }> {
+  const [binding, snap] = await Promise.all([read($, bindingAtom), read($, snapshotAtom)])
+  const shown = binding.change
+  const named = textOf(input.change)
+  if (named !== undefined && named !== shown) {
+    if (!isChangeName(named)) {
+      return { refusal: `"${named}" is not a change name. Nothing was recorded. ${GO_ON}` }
+    }
+    const missing = await missingChange($, named)
+
+    return missing === undefined ? { change: named } : { refusal: `${missing} Nothing was recorded. ${GO_ON}` }
+  }
+  if (shown === undefined || snap === null || snap.change !== shown) {
+    return { change: shown }
+  }
+  const group = groupOf(input)
+  const task = textOf(input.task)
+  const fits = (groups: readonly TaskGroup[]): boolean => {
+    const found = groups.find(item => item.num === group)
+
+    return (
+      groups.some(item => item.num === '-') ||
+      (found !== undefined && (task === undefined || task.startsWith(`${group}.`) || found.tasks.some(each => each.id === task || each.isIdInferred === true)))
+    )
+  }
+  if (fits(snap.groups)) {
+    return { change: shown }
+  }
+  const groups = await readTaskGroups($, snap).catch(() => [])
+  if (groups.length === 0 || fits(groups)) {
+    return { change: shown }
+  }
+  const found = groups.find(item => item.num === group)
+
+  return {
+    refusal:
+      found === undefined
+        ? `Change "${shown}" has no task group "${group}". Its groups: ${listOf(groups.map(item => item.num))}. Nothing was recorded. Give the group number alone, such as "2" for the heading "## 2. …". ${GO_ON}`
+        : `Task "${task}" is not in task group "${group}" of change "${shown}". Its tasks: ${listOf(found.tasks.map(each => each.id))}. Nothing was recorded. ${GO_ON}`,
+  }
+}
+
+async function noteProgress($: Engine, input: ProgressInput, change: string | undefined): Promise<void> {
   const now = await $.clock.now()
-  const group = String(input.group ?? '').replace(/^G/i, '')
-  const task = input.task === undefined ? undefined : String(input.task)
-  const state = String(input.state ?? 'start')
-  const note = input.note === undefined ? undefined : String(input.note)
-  await update($, reportsAtom, list => [...list, { agentId: input.agentId, group, task, state, note, at: now }].slice(-500))
+  const group = groupOf(input)
+  const task = textOf(input.task)
+  const state = textOf(input.state) ?? 'start'
+  const note = textOf(input.note)
+  // The report belongs to its change: another change the session shows does not show it.
+  await update($, reportsAtom, list => [...list, { agentId: input.agentId, change, group, task, state, note, at: now }].slice(-500))
   const agentId = input.agentId
   if (agentId !== undefined) {
     await update($, agentsAtom, list => list.map(agent => (agent.id === agentId ? { ...agent, group, task } : agent)))
@@ -2048,6 +2120,15 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) {
       const now = await $.clock.now()
       await update($, liveAtom, live => ({ ...live, stoppedAt: undefined, turnAt: now }))
+    } else {
+      // An agent that ended a turn works again, such as a teammate that a message wakes: its
+      // reports count again.
+      const agentId = e.agentId
+      if ((await read($, agentsAtom)).some(agent => agent.id === agentId && !isRunning(agent))) {
+        await update($, agentsAtom, list => list.map(agent => (agent.id === agentId ? { ...agent, status: 'running' as const, endedAt: undefined } : agent)))
+        isLedgerDirty = true
+        await showStatus($)
+      }
     }
 
     return next(e)
@@ -2093,7 +2174,14 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: TOOL_NAME }, async ($, e) => {
-    await noteProgress($, e as unknown as ProgressInput)
+    const input = e as unknown as ProgressInput
+    // A report that cannot be right comes back as an error, so the agent can correct it. A check
+    // that fails takes the report, for the change the session shows.
+    const checked = await checkReport($, input).catch(async () => ({ change: (await read($, bindingAtom)).change }))
+    if ('refusal' in checked) {
+      return { deny: `[opsx-board] ${checked.refusal}` }
+    }
+    await noteProgress($, input, checked.change)
 
     return { result: 'ok' }
   })

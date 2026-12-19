@@ -1,6 +1,6 @@
 // Pure: what the change and the session show, which more than one stage reads. The last workflow
 // command, what runs now, the apply run, the designs in review, and the verdict that blocks.
-import type { AgentRun, BoardHints, DesignView, Live, OtherWork, Phase, Snapshot } from '../../types'
+import type { AgentRun, BoardHints, DesignView, Live, OtherWork, Phase, Report, Snapshot } from '../../types'
 import { changeFromArgs, countDone, phaseOfCommand } from '../parse'
 import type { StageContext } from './base'
 
@@ -8,6 +8,18 @@ import type { StageContext } from './base'
 export const RECENT_MS = 30 * 60 * 1000
 
 export const isRunning = (agent: AgentRun): boolean => agent.status === 'running'
+
+/**
+ * The one that reported a task still works: its agent runs, or, for a report of the main agent,
+ * the turn it came in runs. A started task is in progress only while it does.
+ */
+export const isReporterWorking = (report: Report, agents: readonly AgentRun[], live: Live): boolean =>
+  report.agentId === undefined
+    ? isTurnRunning(live) && report.at >= (live.turnAt ?? 0)
+    : agents.some(agent => agent.id === report.agentId && isRunning(agent))
+
+/** The report is about the change: it names it, or it came before reports named their change. */
+export const isReportOf = (report: Report, change: string | undefined): boolean => report.change === undefined || report.change === change
 
 /** The last workflow command was for this change: the change it bound, else the change its argument names, else any. */
 export const isCommandFor = (live: Live, change: string | undefined): boolean => {
