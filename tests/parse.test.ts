@@ -63,6 +63,13 @@ describe('parse', () => {
     expect(groups[3]?.tasks[0]?.id).toBe('11.11')
     // The table row of group 0 is not a task.
     expect(groups.flatMap(group => group.tasks)).toHaveLength(9)
+    expect(groups.flatMap(group => group.tasks).some(task => task.isIdInferred)).toBe(false)
+    // An id the board cannot read: the group number and the place, marked as made up.
+    expect(parseTasks('## 2. Work\n\n- [ ] 2.1: Do one thing.\n- [ ] 2.2 Do another.\n')[0]?.tasks).toMatchObject([
+      { id: '2.1', isIdInferred: true },
+      { id: '2.2', text: 'Do another.' },
+    ])
+    expect(parseTasks('- [ ] 2.2 Do another.\n')[0]?.tasks[0]?.isIdInferred).toBeUndefined()
   })
 
   test('a review verdict, its level, and its note, with the hints of the schema', async () => {

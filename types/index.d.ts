@@ -16,7 +16,11 @@ export type Phase =
   | 'archive'
   | 'other'
 
-export type Task = { id: string; text: string; mark: string; line: number }
+/**
+ * One task of a task list. `isIdInferred`: the line gives no id the board can read, such as
+ * `2.3:`, so the id is the group number and the task's place in it, and may not be the author's.
+ */
+export type Task = { id: string; text: string; mark: string; line: number; isIdInferred?: true }
 
 export type TaskGroup = { num: string; title: string; tasks: Task[] }
 
@@ -325,6 +329,12 @@ export type AgentRun = {
 
 export type Report = {
   agentId?: string
+  /**
+   * The change the report is about: the one it names, else the one the session showed. A report
+   * without one counts for any change: one written before this field existed, which survives a
+   * hot reload, or one that came with no change named and none shown.
+   */
+  change?: string
   group: string
   task?: string
   state: string

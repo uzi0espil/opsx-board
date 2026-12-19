@@ -57,9 +57,10 @@ export const parseTasks = (md: string): TaskGroup[] => {
       groups.push(current)
     }
     const text = box[2] ?? ''
-    const id = TASK_ID.exec(text)?.[1] ?? `${current.num}.${current.tasks.length + 1}`
+    const given = TASK_ID.exec(text)?.[1]
+    const id = given ?? `${current.num}.${current.tasks.length + 1}`
     const mark = (box[1] ?? '').toLowerCase() || ' '
-    current.tasks.push({ id, text: text.replace(TASK_ID, ''), mark, line: index + 1 })
+    current.tasks.push({ id, text: text.replace(TASK_ID, ''), mark, line: index + 1, ...(given === undefined ? { isIdInferred: true as const } : {}) })
   })
 
   return groups
